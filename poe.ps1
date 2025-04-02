@@ -281,7 +281,7 @@ switch ($Command.ToLower()) {
         }
         Write-Host ""
         $global:poeMappings | ForEach-Object {
-            $varNameDisplay = '$' + $_.VariableInfo.Name
+            $varNameDisplay = $_.VariableInfo.Name
             $sizeStr = "N/A"
             try {
                 $folder = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($_.Path)
