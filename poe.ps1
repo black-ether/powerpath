@@ -1,5 +1,8 @@
 [CmdletBinding(DefaultParameterSetName = 'List')]
 param(
+    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'ChangeDirectory')]
+    [int]$IndexParam,
+
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Add')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'List')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Remove')]
@@ -7,12 +10,15 @@ param(
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Help')]
     [ValidateSet('Add', 'List', 'Remove', 'Rename', 'Help', IgnoreCase = $true)]
     [string]$Command,
+
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Remove', HelpMessage = "Index number of the path to remove (from 'poe list').")]
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Rename', HelpMessage = "Index number of the path to rename (from 'poe list').")]
     [int]$Index,
+
     [Parameter(Mandatory = $true, Position = 2, ParameterSetName = 'Rename', HelpMessage = "The new variable name (without '$'). Must be a valid PowerShell variable name.")]
     [string]$NewName
 )
+
 
 Set-Variable -Name 'appName' -Value 'poe' -Option ReadOnly -Description 'Application name used for file naming and messages'
 $storageDir = $PSScriptRoot
@@ -177,6 +183,23 @@ if ($Command -in 'add', 'remove', 'rename', 'help') {
         catch { Write-Error "Failed create dir '$storageDir'"; exit 1 }
     }
     Update-PoeLoaderScript
+}
+
+# --- Handle Index-Based Directory Change ---
+if ($PSCmdlet.ParameterSetName -eq 'ChangeDirectory') {
+    # Retrieve the path for the specified index
+    $mapping = $global:poeMappings | Where-Object { $_.Index -eq $IndexParam } | Select-Object -First 1
+
+    if ($mapping) {
+        try {
+            Set-Location -Path $mapping.Path -ErrorAction Stop
+        } catch {
+            Write-Error "Failed to change directory to '$($mapping.Path)': $($_.Exception.Message)"
+        }
+    } else {
+        Write-Error "No path found with index $IndexParam. Use 'poe list' to see available paths."
+    }
+    return  # Exit the script after handling the directory change
 }
 
 switch ($Command.ToLower()) {
