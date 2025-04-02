@@ -279,11 +279,28 @@ switch ($Command.ToLower()) {
         if ($global:poeMappings.Count -eq 0) {
             Write-Host "No paths saved"; break
         }
-        Write-Host "Index | Variable       | Path"
-        Write-Host "------|----------------|-----"
+        Write-Host ""
         $global:poeMappings | ForEach-Object {
             $varNameDisplay = '$' + $_.VariableInfo.Name
-            Write-Host (" {0,4} | {1,-14} | {2}" -f $_.Index, $varNameDisplay, $_.Path)
+            $sizeStr = "N/A"
+            try {
+                $folder = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($_.Path)
+                $sizeBytes = $folder.Size
+                if ($sizeBytes -lt 1KB) {
+                    $sizeKB = $sizeBytes / 1KB
+                    $sizeStr = "{0:N2} KB" -f $sizeKB
+                } elseif ($sizeBytes -lt 1MB) {
+                    $sizeKB = [math]::Round($sizeBytes / 1KB)
+                    $sizeStr = "{0} KB" -f $sizeKB
+                } elseif ($sizeBytes -lt 1GB) {
+                    $sizeMB = [math]::Round($sizeBytes / 1MB)
+                    $sizeStr = "{0} MB" -f $sizeMB
+                } else {
+                    $sizeGB = [math]::Round($sizeBytes / 1GB)
+                    $sizeStr = "{0} GB" -f $sizeGB
+                }
+            } catch { }
+            Write-Host (" {0,3} | {1,-12} | {2,-14} | {3}" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
         }
     }
     'open' {
