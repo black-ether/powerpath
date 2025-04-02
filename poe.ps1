@@ -8,14 +8,15 @@ param(
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Rename')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Help')]
-    [ValidateSet('Add', 'List', 'Remove', 'Rename', 'Help', IgnoreCase = $true)]
+    [ValidateSet('Add', 'Open', 'List', 'Remove', 'Rename', 'Help', IgnoreCase = $true)]
     [string]$Command,
 
-    [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Remove', HelpMessage = "Index number of the path to remove (from 'poe list').")]
-    [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Rename', HelpMessage = "Index number of the path to rename (from 'poe list').")]
+    [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Remove')]
+    [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Rename')]
+    [Parameter(Mandatory = $false, Position = 1, ParameterSetName = 'Open')]  
     [int]$Index,
 
-    [Parameter(Mandatory = $true, Position = 2, ParameterSetName = 'Rename', HelpMessage = "The new variable name (without '$'). Must be a valid PowerShell variable name.")]
+    [Parameter(Mandatory = $true, Position = 2, ParameterSetName = 'Rename')]
     [string]$NewName
 )
 
@@ -284,6 +285,28 @@ switch ($Command.ToLower()) {
             $varNameDisplay = '$' + $_.VariableInfo.Name
             Write-Host (" {0,4} | {1,-14} | {2}" -f $_.Index, $varNameDisplay, $_.Path)
         }
+    }
+    'open' {
+        if ($Index) {
+            $mapping = $global:poeMappings | Where-Object { $_.Index -eq $Index } | Select-Object -First 1
+            if ($mapping) {
+                if (Test-Path $mapping.Path -PathType Container) {
+                    Start-Process "explorer.exe" -ArgumentList $mapping.Path
+                } else {
+                    Write-Error "Path at index $Index does not exist: $($mapping.Path)"
+                }
+            } else {
+                Write-Error "No path found with index $Index. Use 'poe list' to see available paths."
+            }
+        } else {
+            $currentPath = (Get-Location).Path
+            if (Test-Path $currentPath -PathType Container) {
+                Start-Process "explorer.exe" -ArgumentList $currentPath
+            } else {
+                Write-Error "Current path does not exist: $currentPath"
+            }
+        }
+        break
     }
     'remove' {
         if ($Index -le 0) { Write-Error "Invalid index" ; break }
