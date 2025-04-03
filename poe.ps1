@@ -25,7 +25,7 @@ param(
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Rename')]
     [Parameter(Mandatory = $false, Position = 1, ParameterSetName = 'Open')]  
-    [int]$Index,
+    [string]$Index,
 
     [Parameter(Mandatory = $true, Position = 2, ParameterSetName = 'Rename')]
     [string]$NewName
@@ -379,17 +379,40 @@ switch ($Command.ToLower()) {
     }
     'open' {
         if ($Index) {
-            $mapping = $global:poeMappings | Where-Object { $_.Index -eq $Index } | Select-Object -First 1
-            if ($mapping) {
-                if (Test-Path $mapping.Path -PathType Container) {
-                    Start-Process "explorer.exe" -ArgumentList $mapping.Path
-                } else {
-                    Write-Error "Path at index $Index does not exist: $($mapping.Path)"
+            # Resolve variable names (e.g., $mRod)
+            if ($Index.StartsWith('$')) {
+                $varName = $Index.Substring(1)  # Remove the $ prefix
+                $resolvedPath = Get-Variable -Name $varName -ValueOnly -ErrorAction SilentlyContinue
+                if (-not $resolvedPath) {
+                    Write-Error "Variable '$varName' does not exist."
+                    return
                 }
+                $targetPath = $resolvedPath
             } else {
-                Write-Error "No path found with index $Index. Use 'poe list' to see available paths."
+                # Try to parse as an index number
+                if ([int]::TryParse($Index, [ref]$null)) {
+                    $mapping = $global:poeMappings | Where-Object { $_.Index -eq [int]$Index } | Select-Object -First 1
+                    if ($mapping) {
+                        $targetPath = $mapping.Path
+                    } else {
+                        Write-Error "No path found with index $Index. Use 'poe list' to see available paths."
+                        return
+                    }
+                } else {
+                    # Treat as a direct path (e.g., "C:\path\to\folder")
+                    $targetPath = $Index
+                }
+            }
+
+            if ($targetPath) {
+                if (Test-Path $targetPath -PathType Container) {
+                    Start-Process "explorer.exe" -ArgumentList $targetPath
+                } else {
+                    Write-Error "Path does not exist: $targetPath"
+                }
             }
         } else {
+            # Default to current directory
             $currentPath = (Get-Location).Path
             if (Test-Path $currentPath -PathType Container) {
                 Start-Process "explorer.exe" -ArgumentList $currentPath
