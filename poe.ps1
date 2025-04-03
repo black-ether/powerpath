@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'ChangeDirectory')]
     [int]$IndexParam,
 
-    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Add')]
+    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Add')] 
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Rename')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'List')]
@@ -11,9 +11,15 @@ param(
     [ValidateSet('Add', 'Open', 'List', 'Remove', 'Rename', 'Help', IgnoreCase = $true)]
     [string]$Command,
 
-    [Parameter(Mandatory = $false, Position = 1, ParameterSetName = 'List')]
     [Parameter(Mandatory = $false, ParameterSetName = 'Add')]
+    [Alias('p')]
+    [string]$Path,
+
+    [Parameter(Mandatory = $false, ParameterSetName = 'List')]
+    [Parameter(Mandatory = $false, ParameterSetName = 'Add')]
+    [Alias('g')]
     [string]$Group,
+
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Rename')]
     [Parameter(Mandatory = $false, Position = 1, ParameterSetName = 'Open')]  
@@ -244,28 +250,24 @@ if ($PSCmdlet.ParameterSetName -eq 'ChangeDirectory') {
 
 switch ($Command.ToLower()) {
     'add' {
-        $currentPath = $PWD.Path
+        # Determine the path to add
+        if ($PSBoundParameters.ContainsKey('Path')) {
+            $resolvedPath = $Path
+        } else {
+            $resolvedPath = $PWD.Path
+        }
         try {
-            $resolvedPath = (Resolve-Path -Path $currentPath -ErrorAction Stop).ProviderPath
+            $resolvedPath = (Resolve-Path -Path $resolvedPath -ErrorAction Stop).ProviderPath
             if (-not (Test-Path $resolvedPath -PathType Container)) {
                 Write-Error "'$resolvedPath' is not a valid directory."; break
             }
         } catch { 
-            Write-Error "Failed to resolve '$currentPath'"
+            Write-Error "Failed to resolve '$resolvedPath'"
             break 
         }
 
         if ($PSBoundParameters.ContainsKey('Group')) {
             $targetDataFile = Join-Path $storageDir "poe_paths_$($Group.ToLower()).csv"
-            if (-not (Test-Path $storageDir)) {
-                try {
-                    New-Item -Path $storageDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
-                } catch {
-                    Write-Error "Failed to create directory '$storageDir': $($_.Exception.Message)"
-                    break
-                }
-            }
-            # Force $mappings to be a List[object]
             $mappings = [System.Collections.Generic.List[object]]@(Get-PoeMappings -FilePath $targetDataFile)
         } else {
             $targetDataFile = $dataFile
@@ -274,7 +276,6 @@ switch ($Command.ToLower()) {
             }
             $mappings = $global:poeMappings
         }
-
         if (-not $mappings) {
             $mappings = [System.Collections.Generic.List[object]]::new()
         }
