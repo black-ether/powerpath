@@ -454,6 +454,8 @@ switch ($Command.ToLower()) {
             $oldMapping = $mappings | Where-Object { $_.Index -eq $Index } | Select-Object -First 1
             $oldVarName = $oldMapping.VariableInfo.Name
 
+            Remove-Variable -Scope Global -Name $oldVarName -ErrorAction SilentlyContinue
+
             # Update mappings with new name
             $updatedData = [System.Collections.Generic.List[PSCustomObject]]::new()
             foreach ($m in $mappings) {
