@@ -307,18 +307,22 @@ switch ($Command.ToLower()) {
                 $reindexedMappings | Select-Object Index, Path, CustomName |
                     Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
 
+                # Process all mappings in the target file to set variables
+                $updatedMappings = Get-PoeMappings -FilePath $targetDataFile
+                foreach ($mapping in $updatedMappings) {
+                    $varInfo = Get-PoeVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
+                    $mappingObj = [PSCustomObject]@{
+                        Path = $mapping.Path
+                        VariableInfo = $varInfo
+                    }
+                    Set-PoeGlobalVariable -Mapping $mappingObj
+                }
+
+                # Output success message
                 if ($PSBoundParameters.ContainsKey('Group')) {
                     Write-Host "Added: $resolvedPath to group '$Group' (file: $targetDataFile)"
                 } else {
-                    $addedMapping = $reindexedMappings | Where-Object { $_.Path -eq $resolvedPath } | Select-Object -First 1
-                    if ($addedMapping) {
-                        $varInfo = Get-PoeVariableInfo -Path $addedMapping.Path -PathIndex $addedMapping.Index -CustomName $addedMapping.CustomName
-                        $mappingForVariable = [PSCustomObject]@{
-                            Path         = $addedMapping.Path
-                            VariableInfo = $varInfo
-                        }
-                        Set-PoeGlobalVariable -Mapping $mappingForVariable
-                    }
+                    Write-Host "Added: $resolvedPath to default storage (file: $targetDataFile)"
                 }
             } catch { 
                 Write-Error "Failed to add path '$resolvedPath' to '$targetDataFile'. Error: $($_.Exception.Message)"
