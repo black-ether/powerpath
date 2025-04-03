@@ -22,6 +22,10 @@ param(
     [Alias('g')]
     [string]$Group,
 
+    [Parameter(Mandatory = $false, ParameterSetName = 'List')]
+    [Alias('a')]
+    [switch]$All,
+
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Rename')]
     [Parameter(Mandatory = $false, Position = 1, ParameterSetName = 'Open')]  
@@ -212,7 +216,7 @@ function Set-PoeGlobalVariableFromLoader {
         try {
             Set-Variable -Scope Global -Name $VarName -Value $Path -Force -ErrorAction Stop
         } catch { }
-         Write-Warning "Failed to set POE variable '$VarName'"
+        #  Write-Warning "Failed to set POE variable '$VarName'"
     }
 }
 
@@ -270,6 +274,39 @@ if ($PSCmdlet.ParameterSetName -eq 'ChangeDirectory') {
         Write-Error "No path found with index $IndexParam. Use 'poe list' to see available paths."
     }
     return  # Exit the script after handling the directory change
+}
+function Update-MasterList {
+    $masterFile = Join-Path $storageDir "poe_masterpaths.csv"
+    
+    $groupData = Get-ChildItem -Path $storageDir -Filter "poe_paths*.csv" | 
+        Where-Object { 
+            $_.Name -ne 'poe_masterpaths.csv' -and 
+            ($_.Name -eq 'poe_paths.csv' -or $_.Name -like 'poe_paths_*') 
+        } |
+        ForEach-Object {
+            if ($_.Name -eq 'poe_paths.csv') {
+                $groupName = 'default'
+            } else {
+                $groupName = $_.BaseName.Substring("poe_paths_".Length)
+            }
+
+            $mappings = Get-PoeMappings -FilePath $_.FullName
+            [PSCustomObject]@{
+                GroupName = $groupName
+                PathCount = $mappings.Count
+            }
+        }
+
+    $sortedGroups = $groupData | Sort-Object {
+        if ($_.GroupName -eq 'default') { "0" } else { $_.GroupName }
+    }
+
+    $sortedGroups | Export-Csv -Path $masterFile -NoTypeInformation -Force
+    
+    $sortedGroups | Format-Table -AutoSize -Property @(
+        @{Label="Group"; Expression={$_.GroupName}}
+        @{Label="Paths"; Expression={$_.PathCount}}
+    )
 }
 
 switch ($Command.ToLower()) {
@@ -340,6 +377,10 @@ switch ($Command.ToLower()) {
                 $reindexedMappings | Select-Object Index, Path, CustomName |
                     Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
 
+                if (-not $PSBoundParameters.ContainsKey('Group')) {
+                    $global:poeMappings = $reindexedMappings
+                }
+
                 # Process all mappings in the target file to set variables
                 $updatedMappings = Get-PoeMappings -FilePath $targetDataFile
                 foreach ($mapping in $updatedMappings) {
@@ -368,6 +409,11 @@ switch ($Command.ToLower()) {
         }
     }
     'list' {
+
+        if ($All) {
+            Update-MasterList
+            break
+        }
 
         $targetDataFile = if ($Group) {
             Join-Path $storageDir "poe_paths_$($Group.ToLower()).csv"
@@ -471,6 +517,12 @@ switch ($Command.ToLower()) {
         
         try {
             $remainingMappings = $mappings | Where-Object { $_.Index -ne $Index }
+
+            $varName = $mappingToRemove.CustomName
+            if ([string]::IsNullOrWhiteSpace($varName)) {
+                $varName = Split-Path -Path $mappingToRemove.Path -Leaf
+            }
+            Remove-Variable -Name $varName -Scope Global -ErrorAction SilentlyContinue
             
             # Reindex the remaining entries
             $reindexedMappings = [System.Collections.Generic.List[object]]::new()
@@ -488,18 +540,19 @@ switch ($Command.ToLower()) {
             $reindexedMappings | Select-Object Index, Path, CustomName |
                 Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
 
-            # Update global variables if this is the default storage
+            # Update variables for all mappings (regardless of group)
+            foreach ($mapping in $reindexedMappings) {
+                $varInfo = Get-PoeVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
+                $mappingObj = [PSCustomObject]@{
+                    Path = $mapping.Path
+                    VariableInfo = $varInfo
+                }
+                Set-PoeGlobalVariable -Mapping $mappingObj
+            }
+
+            # Only update $global:poeMappings for default storage
             if (-not $PSBoundParameters.ContainsKey('Group')) {
                 $global:poeMappings = $reindexedMappings
-                # Re-process mappings to update variables
-                foreach ($mapping in $reindexedMappings) {
-                    $varInfo = Get-PoeVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
-                    $mappingObj = [PSCustomObject]@{
-                        Path = $mapping.Path
-                        VariableInfo = $varInfo
-                    }
-                    Set-PoeGlobalVariable -Mapping $mappingObj
-                }
             }
 
             Write-Host "Removed: $($mappingToRemove.Path) from $(if ($Group) { "group '$Group'" } else { 'default storage' })"
