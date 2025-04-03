@@ -17,6 +17,7 @@ param(
 
     [Parameter(Mandatory = $false, ParameterSetName = 'List')]
     [Parameter(Mandatory = $false, ParameterSetName = 'Add')]
+    [Parameter(Mandatory = $false, ParameterSetName = 'Rename')]
     [Alias('g')]
     [string]$Group,
 
@@ -423,18 +424,31 @@ switch ($Command.ToLower()) {
         if ($Index -le 0) { Write-Error "Invalid index"; return }
         if (-not (Test-IsValidVariableName -Name $NewName)) { Write-Error "Invalid variable name"; return }
         if ($NewName -match '^\d+$') { Write-Error "Invalid numeric name"; return }
-        $mappings = Get-PoeMappings
+
+        # Determine the target file
+        if ($PSBoundParameters.ContainsKey('Group')) {
+            $targetDataFile = Join-Path $storageDir "poe_paths_$($Group.ToLower()).csv"
+        } else {
+            $targetDataFile = $dataFile
+        }
+
+        # Get mappings from the correct file
+        $mappings = [System.Collections.Generic.List[object]]@(Get-PoeMappings -FilePath $targetDataFile)
+
+        # Rest of the validation logic (variable name conflicts, etc.)
         $allVariableNames = $mappings | ForEach-Object {
             Get-PoeVariableInfo -Path $_.Path -PathIndex $_.Index -CustomName $_.CustomName
         } | Select-Object -ExpandProperty Name
 
         if ($allVariableNames -contains $NewName) {
             Write-Error "Name '$NewName' conflicts with existing variable names (including auto-generated)"
-            break }
+            break
+        }
         if ($Index -gt $mappings.Count) { Write-Error "Index out of range"; break }
+        
         $conflictingMapping = $mappings | Where-Object { $_.Index -ne $Index -and $_.VariableInfo.Name -eq $NewName }
         if ($conflictingMapping) { Write-Error "Name conflict"; break }
-        
+
         try {
             # Store old variable name before modification
             $oldMapping = $mappings | Where-Object { $_.Index -eq $Index } | Select-Object -First 1
@@ -447,39 +461,47 @@ switch ($Command.ToLower()) {
                     $updatedData.Add([PSCustomObject]@{
                         Index = $m.Index
                         Path = $m.Path
-                        CustomName = $NewName  # This is what the loader will use
+                        CustomName = $NewName
                     })
                 } else {
                     $updatedData.Add($m)
                 }
             }
 
-            # Save to CSV
-            $updatedData | Select-Object Index, Path, CustomName |
-                Export-Csv -Path $dataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -ErrorAction Stop
-
-            # Remove old variable if it exists
-            if (-not [string]::IsNullOrEmpty($oldVarName) -and (Get-Variable -Name $oldVarName -Scope Global -ErrorAction SilentlyContinue)) {
-                Remove-Variable -Scope Global -Name $oldVarName -Force
+            # Reindex if needed (optional, but safe to include)
+            $reindexedMappings = [System.Collections.Generic.List[object]]::new()
+            $currentIndex = 1
+            foreach ($mapping in ($updatedData | Sort-Object Path)) {
+                $reindexedMappings.Add([PSCustomObject]@{
+                    Index      = $currentIndex
+                    Path       = $mapping.Path
+                    CustomName = $mapping.CustomName
+                })
+                $currentIndex++
             }
 
-            # Create new variable using the actual mapping data
-            $newMapping = $updatedData | Where-Object { $_.Index -eq $Index } | Select-Object -First 1
-            if ($newMapping) {
-                $varInfo = Get-PoeVariableInfo -Path $newMapping.Path -PathIndex $newMapping.Index -CustomName $NewName
-                $mappingForVariable = [PSCustomObject]@{
-                    Path = $newMapping.Path
-                    VariableInfo = $varInfo
+            # Save to the target file
+            $reindexedMappings | Select-Object Index, Path, CustomName |
+                Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
+
+            # Update global variables if this is the default storage
+            if (-not $PSBoundParameters.ContainsKey('Group')) {
+                $global:poeMappings = $reindexedMappings
+                # Re-process mappings to update variables
+                foreach ($mapping in $reindexedMappings) {
+                    $varInfo = Get-PoeVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
+                    $mappingObj = [PSCustomObject]@{
+                        Path = $mapping.Path
+                        VariableInfo = $varInfo
+                    }
+                    Set-PoeGlobalVariable -Mapping $mappingObj
                 }
-                Set-PoeGlobalVariable -Mapping $mappingForVariable
             }
 
-            Write-Host "Renamed index $Index to $NewName"
-        } catch { 
-            Write-Error "Rename failed: $($_.Exception.Message)"
-            if ($_.Exception.InnerException) {
-                Write-Error "[Inner] $($_.Exception.InnerException.Message)"
-            }
+            # Output success message
+            Write-Host "Renamed index $Index to '$NewName' in $(if ($Group) { "group '$Group'" } else { 'default storage' })"
+        } catch {
+            Write-Error "Failed to rename entry. Error: $($_.Exception.Message)"
         }
     }
     'help' {
