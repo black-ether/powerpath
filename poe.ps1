@@ -183,14 +183,36 @@ function Set-PoeGlobalVariableFromLoader {
     if (-not [string]::IsNullOrWhiteSpace($VarName)) {
         # Check for existing variable with different path
         $existingVar = Get-Variable -Name $VarName -Scope Global -ErrorAction SilentlyContinue
+        $envVarExists = [Environment]::GetEnvironmentVariable($VarName) -ne $null
+        $psConflict = $false
+        $envConflict = $false
         if ($existingVar) {
-            if ($existingVar.Value -eq $Path) { return }  # Same path, no action
-            else { return }  # Conflict detected, skip
+            if ($existingVar.Value -eq $Path) { 
+                return  # Same path, no action
+            } else {
+                $psConflict = $true
+            }
+        }
+        
+        if ($envVarExists) {
+            $envConflict = $true
+        }
+
+        # Show warnings if conflicts found
+        if ($psConflict -or $envConflict) {
+            if ($psConflict) {
+                Write-Warning "POE variable '$VarName' conflicts with existing PowerShell variable (Current value: '$($existingVar.Value)'). Skipping."
+            }
+            if ($envConflict) {
+                Write-Warning "POE variable '$VarName' conflicts with environment variable. This may cause unexpected behavior."
+            }
+            return
         }
         # Create new variable
         try {
             Set-Variable -Scope Global -Name $VarName -Value $Path -Force -ErrorAction Stop
         } catch { }
+         Write-Warning "Failed to set POE variable '$VarName'"
     }
 }
 
@@ -268,6 +290,14 @@ switch ($Command.ToLower()) {
             break 
         }
 
+        $varName = Split-Path -Path $resolvedPath -Leaf
+        $envVarExists = $null -ne [Environment]::GetEnvironmentVariable($varName)
+        $psVarExists = Get-Variable -Name $varName -Scope Global -ErrorAction SilentlyContinue
+
+        if ($envVarExists -or $psVarExists) {
+            Write-Warning "The name '$varName' conflicts with an existing environment or PowerShell variable. This may cause unexpected behavior."
+        }
+        
         if ($PSBoundParameters.ContainsKey('Group')) {
             $targetDataFile = Join-Path $storageDir "poe_paths_$($Group.ToLower()).csv"
             $mappings = [System.Collections.Generic.List[object]]@(Get-PoeMappings -FilePath $targetDataFile)
