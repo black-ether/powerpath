@@ -4,13 +4,16 @@ param(
     [int]$IndexParam,
 
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Add')]
-    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'List')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Rename')]
+    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'List')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Help')]
     [ValidateSet('Add', 'Open', 'List', 'Remove', 'Rename', 'Help', IgnoreCase = $true)]
     [string]$Command,
 
+    [Parameter(Mandatory = $false, Position = 1, ParameterSetName = 'List')]
+    [Parameter(Mandatory = $false, ParameterSetName = 'Add')]
+    [string]$Group,
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Rename')]
     [Parameter(Mandatory = $false, Position = 1, ParameterSetName = 'Open')]  
@@ -120,8 +123,32 @@ function Update-PoeLoaderScript {
 # POE Loader Script - Automatically generated/updated by poe.ps1
 $ErrorActionPreference = 'SilentlyContinue'
 $poeStorageDir = $PSScriptRoot
-$poeDataFile = Join-Path $poeStorageDir "poe_paths.csv"
 
+# Process all CSV files including groups
+$csvFiles = Get-ChildItem -Path $poeStorageDir -Filter "poe_paths*.csv" | Sort-Object Name
+foreach ($csvFile in $csvFiles) {
+    $poeDataFile = $csvFile.FullName
+    if (Test-Path $poeDataFile) {
+        try {
+            $fileContent = Get-Content $poeDataFile -Raw -ErrorAction SilentlyContinue
+            if (-not [string]::IsNullOrWhiteSpace($fileContent)) {
+                $csvData = $fileContent | ConvertFrom-Csv -ErrorAction Stop
+                if ($null -ne $csvData) {
+                    $i = 1
+                    foreach ($row in $csvData) {
+                        if ($row.PSObject.Properties.Name -contains 'Path' -and -not [string]::IsNullOrWhiteSpace($row.Path)) {
+                            $index = if ($row.PSObject.Properties.Name -contains 'Index') { $row.Index } else { $i }
+                            $customNameValue = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
+                            $resolvedVarName = Get-PoeVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
+                            Set-PoeGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
+                            $i++
+                        }
+                    }
+                }
+            }
+        } catch { }
+    }
+}
 function Test-IsValidVariableNameLoader { 
     param([string]$Name) 
     return (![string]::IsNullOrEmpty($Name)) -and ($Name -match '^[a-zA-Z_][a-zA-Z0-9_]*$')
@@ -129,46 +156,58 @@ function Test-IsValidVariableNameLoader {
 
 function Get-PoeVariableInfoLoader {
     param([string]$Path, [int]$PathIndex, [string]$CustomName)
-    if (-not [string]::IsNullOrWhiteSpace($CustomName) -and (Test-IsValidVariableNameLoader -Name $CustomName)) { return $CustomName }
+    if (-not [string]::IsNullOrWhiteSpace($CustomName) -and (Test-IsValidVariableNameLoader -Name $CustomName)) { 
+        return $CustomName 
+    }
     $folderName = Split-Path -Leaf $Path
-    if ([string]::IsNullOrWhiteSpace($folderName) -or $folderName -eq '\' -or $folderName -eq '/') { $folderName = "Path_$PathIndex" }
-    if (Test-IsValidVariableNameLoader -Name $folderName) { return $folderName } else { return "$PathIndex" }
+    if ([string]::IsNullOrWhiteSpace($folderName) -or $folderName -eq '\' -or $folderName -eq '/') { 
+        $folderName = "Path_$PathIndex" 
+    }
+    if (Test-IsValidVariableNameLoader -Name $folderName) { 
+        return $folderName 
+    } else { 
+        return "$PathIndex" 
+    }
 }
 
 function Set-PoeGlobalVariableFromLoader {
     param([string]$Path, [string]$VarName)
     if (-not [string]::IsNullOrWhiteSpace($VarName)) {
-        # NEW: Remove ALL variables with this name from all scopes
-        Get-Variable -Name $VarName -Scope Global -ErrorAction SilentlyContinue | Remove-Variable -Force
-        Get-Variable -Name $VarName -Scope Script -ErrorAction SilentlyContinue | Remove-Variable -Force
-        Get-Variable -Name $VarName -Scope Local -ErrorAction SilentlyContinue | Remove-Variable -Force
-
-        # Create fresh variable
+        # Check for existing variable with different path
+        $existingVar = Get-Variable -Name $VarName -Scope Global -ErrorAction SilentlyContinue
+        if ($existingVar) {
+            if ($existingVar.Value -eq $Path) { return }  # Same path, no action
+            else { return }  # Conflict detected, skip
+        }
+        # Create new variable
         try {
             Set-Variable -Scope Global -Name $VarName -Value $Path -Force -ErrorAction Stop
         } catch { }
     }
 }
 
-if (Test-Path $poeDataFile) {
-    try {
-        $fileContent = Get-Content $poeDataFile -Raw -ErrorAction SilentlyContinue
-        if (-not [string]::IsNullOrWhiteSpace($fileContent)) {
-            $csvData = $fileContent | ConvertFrom-Csv -ErrorAction Stop
-            if ($null -ne $csvData) {
-                $i = 1
-                foreach ($row in $csvData) {
-                    if ($row.PSObject.Properties.Name -contains 'Path' -and -not [string]::IsNullOrWhiteSpace($row.Path) -and (Test-Path $row.Path -ErrorAction SilentlyContinue)) {
-                        $index = if ($row.PSObject.Properties.Name -contains 'Index') { $row.Index } else { $i }
-                        $customNameValue = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
-                        $resolvedVarName = Get-PoeVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
-                        Set-PoeGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
-                        $i++
+foreach ($csvFile in $csvFiles) {
+    $poeDataFile = $csvFile.FullName
+    if (Test-Path $poeDataFile) {
+        try {
+            $fileContent = Get-Content $poeDataFile -Raw -ErrorAction SilentlyContinue
+            if (-not [string]::IsNullOrWhiteSpace($fileContent)) {
+                $csvData = $fileContent | ConvertFrom-Csv -ErrorAction Stop
+                if ($null -ne $csvData) {
+                    $i = 1
+                    foreach ($row in $csvData) {
+                        if ($row.PSObject.Properties.Name -contains 'Path' -and -not [string]::IsNullOrWhiteSpace($row.Path)) {
+                            $index = if ($row.PSObject.Properties.Name -contains 'Index') { $row.Index } else { $i }
+                            $customNameValue = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
+                            $resolvedVarName = Get-PoeVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
+                            Set-PoeGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
+                            $i++
+                        }
                     }
                 }
             }
-        }
-    } catch { }
+        } catch { }
+    }
 }
 $ErrorActionPreference = 'Continue'
 '@
@@ -178,7 +217,7 @@ $ErrorActionPreference = 'Continue'
     } catch { }
 }
 
-if ($Command -in 'add', 'remove', 'rename', 'help') {
+if ($Command -in 'add', 'add2', 'remove', 'rename', 'help') {
     if (-not (Test-Path $storageDir)) {
         try { New-Item -Path $storageDir -ItemType Directory -Force -ErrorAction Stop | Out-Null }
         catch { Write-Error "Failed create dir '$storageDir'"; exit 1 }
@@ -205,42 +244,58 @@ if ($PSCmdlet.ParameterSetName -eq 'ChangeDirectory') {
 
 switch ($Command.ToLower()) {
     'add' {
-        # Resolves the current working directory path and validates if it is a valid directory.
         $currentPath = $PWD.Path
         try {
             $resolvedPath = (Resolve-Path -Path $currentPath -ErrorAction Stop).ProviderPath
             if (-not (Test-Path $resolvedPath -PathType Container)) {
                 Write-Error "'$resolvedPath' is not a valid directory."; break
             }
-        } catch { Write-Error "Failed to resolve '$currentPath'"; break }
-
-        # Critical initialization check from original code
-        if ($null -eq $global:poeMappings -or $global:poeMappings.GetType().FullName -ne 'System.Collections.Generic.List`1[System.Object]') {
-            $loadedMappings = Get-PoeMappings
-            $global:poeMappings = [System.Collections.Generic.List[object]]::new()
-            if ($null -ne $loadedMappings) {
-                if ($loadedMappings -is [array]) {
-                    $global:poeMappings.AddRange($loadedMappings)
-                } else {
-                    $global:poeMappings.Add($loadedMappings)
-                }
-            }
+        } catch { 
+            Write-Error "Failed to resolve '$currentPath'"
+            break 
         }
 
-        # Original deduplication check (now working properly)
-        if ($resolvedPath -notin $global:poeMappings.Path) {
+        if ($PSBoundParameters.ContainsKey('Group')) {
+            $targetDataFile = Join-Path $storageDir "poe_paths_$($Group.ToLower()).csv"
+            if (-not (Test-Path $storageDir)) {
+                try {
+                    New-Item -Path $storageDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+                } catch {
+                    Write-Error "Failed to create directory '$storageDir': $($_.Exception.Message)"
+                    break
+                }
+            }
+            # Force $mappings to be a List[object]
+            $mappings = [System.Collections.Generic.List[object]]@(Get-PoeMappings -FilePath $targetDataFile)
+        } else {
+            $targetDataFile = $dataFile
+            if ($null -eq $global:poeMappings) {
+                $global:poeMappings = [System.Collections.Generic.List[object]]::new()
+            }
+            $mappings = $global:poeMappings
+        }
+
+        if (-not $mappings) {
+            $mappings = [System.Collections.Generic.List[object]]::new()
+        }
+
+        # Additional type safety check
+        if (-not ($mappings -is [System.Collections.Generic.List[object]])) {
+            $mappings = [System.Collections.Generic.List[object]]@($mappings)
+        }
+
+        if ($resolvedPath -notin $mappings.Path) {
             try {
-                # Original logic for adding and reindexing
-                $global:poeMappings.Add([PSCustomObject]@{
-                    Index      = 0  # Temporary placeholder
+                $mappings.Add([PSCustomObject]@{
+                    Index      = 0
                     Path       = $resolvedPath
                     CustomName = ''
                 })
 
-                # Maintain original re-indexing logic
+                # Reindex all paths
                 $reindexedMappings = [System.Collections.Generic.List[object]]::new()
                 $currentIndex = 1
-                foreach ($mapping in ($global:poeMappings | Sort-Object Path)) {
+                foreach ($mapping in ($mappings | Sort-Object Path)) {
                     $reindexedMappings.Add([PSCustomObject]@{
                         Index      = $currentIndex
                         Path       = $mapping.Path
@@ -248,39 +303,51 @@ switch ($Command.ToLower()) {
                     })
                     $currentIndex++
                 }
-                $global:poeMappings = $reindexedMappings
 
-                # Original export logic
-                $global:poeMappings | Select-Object Index, Path, CustomName |
-                    Export-Csv -Path $dataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force
+                $reindexedMappings | Select-Object Index, Path, CustomName |
+                    Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
 
-                # Original variable creation logic
-                $addedMapping = $global:poeMappings | Where-Object { $_.Path -eq $resolvedPath } | Select-Object -First 1
-                if ($addedMapping) {
-                    Write-Host "Added: $resolvedPath"
-                    $varInfo = Get-PoeVariableInfo -Path $addedMapping.Path -PathIndex $addedMapping.Index -CustomName $addedMapping.CustomName
-                    $mappingForVariable = [PSCustomObject]@{
-                        Path         = $addedMapping.Path
-                        VariableInfo = $varInfo
+                if ($PSBoundParameters.ContainsKey('Group')) {
+                    Write-Host "Added: $resolvedPath to group '$Group' (file: $targetDataFile)"
+                } else {
+                    $addedMapping = $reindexedMappings | Where-Object { $_.Path -eq $resolvedPath } | Select-Object -First 1
+                    if ($addedMapping) {
+                        $varInfo = Get-PoeVariableInfo -Path $addedMapping.Path -PathIndex $addedMapping.Index -CustomName $addedMapping.CustomName
+                        $mappingForVariable = [PSCustomObject]@{
+                            Path         = $addedMapping.Path
+                            VariableInfo = $varInfo
+                        }
+                        Set-PoeGlobalVariable -Mapping $mappingForVariable
                     }
-                    Set-PoeGlobalVariable -Mapping $mappingForVariable
                 }
             } catch { 
-                Write-Error "Failed add path '$resolvedPath'"
+                Write-Error "Failed to add path '$resolvedPath' to '$targetDataFile'. Error: $($_.Exception.Message)"
                 if ($_.Exception.InnerException) {
                     Write-Error "[Inner Exception] $($_.Exception.InnerException.Message)"
                 }
             }
         } else {
-            Write-Warning "Path '$resolvedPath' already exists in storage"
+            Write-Warning "Path '$resolvedPath' already exists in $(if ($Group) { "group '$Group'" } else { 'storage' })"
         }
     }
     'list' {
-        if ($global:poeMappings.Count -eq 0) {
-            Write-Host "No paths saved"; break
+
+        $targetDataFile = if ($Group) {
+            Join-Path $storageDir "poe_paths_$($Group.ToLower()).csv"
+        } else {
+            $dataFile
         }
+    
+        # Load mappings from the correct file (bypass global variable)
+        $mappings = Get-PoeMappings -FilePath $targetDataFile
+    
+        if ($mappings.Count -eq 0) {
+            Write-Host "No paths saved in $(if ($Group) { "group '$Group'" } else { 'default storage' })"
+            break
+        }
+    
         Write-Host ""
-        $global:poeMappings | ForEach-Object {
+        $mappings | ForEach-Object {
             $varNameDisplay = $_.VariableInfo.Name
             $sizeStr = "N/A"
             try {
