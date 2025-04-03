@@ -18,6 +18,7 @@ param(
     [Parameter(Mandatory = $false, ParameterSetName = 'List')]
     [Parameter(Mandatory = $false, ParameterSetName = 'Add')]
     [Parameter(Mandatory = $false, ParameterSetName = 'Rename')]
+    [Parameter(Mandatory = $false, ParameterSetName = 'Remove')]
     [Alias('g')]
     [string]$Group,
 
@@ -399,12 +400,26 @@ switch ($Command.ToLower()) {
         break
     }
     'remove' {
-        if ($Index -le 0) { Write-Error "Invalid index" ; break }
-        $mappings = Get-PoeMappings
-        if ($Index -gt $mappings.Count) { Write-Error "Index out of range" ; break }
+        if ($Index -le 0) { Write-Error "Invalid index"; break }
+        
+        # Determine the target file
+        if ($PSBoundParameters.ContainsKey('Group')) {
+            $targetDataFile = Join-Path $storageDir "poe_paths_$($Group.ToLower()).csv"
+        } else {
+            $targetDataFile = $dataFile
+        }
+
+        # Get mappings from the correct file
+        $mappings = [System.Collections.Generic.List[object]]@(Get-PoeMappings -FilePath $targetDataFile)
+        
+        if ($Index -gt $mappings.Count) { Write-Error "Index out of range"; break }
+        
         $mappingToRemove = $mappings | Where-Object { $_.Index -eq $Index } | Select-Object -First 1
+        
         try {
             $remainingMappings = $mappings | Where-Object { $_.Index -ne $Index }
+            
+            # Reindex the remaining entries
             $reindexedMappings = [System.Collections.Generic.List[object]]::new()
             $currentIndex = 1
             foreach ($mapping in ($remainingMappings | Sort-Object Path)) {
@@ -415,10 +430,29 @@ switch ($Command.ToLower()) {
                 })
                 $currentIndex++
             }
+
+            # Save to the target file
             $reindexedMappings | Select-Object Index, Path, CustomName |
-                Export-Csv -Path $dataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -ErrorAction Stop
-            Write-Host "Removed: $($mappingToRemove.Path)"
-        } catch { Write-Error "Failed to remove path" }
+                Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
+
+            # Update global variables if this is the default storage
+            if (-not $PSBoundParameters.ContainsKey('Group')) {
+                $global:poeMappings = $reindexedMappings
+                # Re-process mappings to update variables
+                foreach ($mapping in $reindexedMappings) {
+                    $varInfo = Get-PoeVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
+                    $mappingObj = [PSCustomObject]@{
+                        Path = $mapping.Path
+                        VariableInfo = $varInfo
+                    }
+                    Set-PoeGlobalVariable -Mapping $mappingObj
+                }
+            }
+
+            Write-Host "Removed: $($mappingToRemove.Path) from $(if ($Group) { "group '$Group'" } else { 'default storage' })"
+        } catch {
+            Write-Error "Failed to remove path. Error: $($_.Exception.Message)"
+        }
     }
    'rename' {
         if ($Index -le 0) { Write-Error "Invalid index"; return }
