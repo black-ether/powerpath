@@ -8,7 +8,7 @@ param(
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Rename')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'List')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Help')]
-    [ValidateSet('Add', 'Open', 'List', 'Remove', 'Rename', 'Help', IgnoreCase = $true)]
+    [ValidateSet('Add', 'Open', 'List', 'Remove', 'Rename', 'Help', 'ls', IgnoreCase = $true)]
     [string]$Command,
 
     [Parameter(Mandatory = $false, ParameterSetName = 'Add')]
@@ -34,6 +34,9 @@ param(
     [Parameter(Mandatory = $true, Position = 2, ParameterSetName = 'Rename')]
     [string]$NewName
 )
+if ($Command -eq 'ls') {
+    $Command = 'List'
+}
 
 
 Set-Variable -Name 'appName' -Value 'poe' -Option ReadOnly -Description 'Application name used for file naming and messages'
@@ -129,7 +132,35 @@ function Set-PoeGlobalVariable {
         } catch { }
     }
 }
+function Export-And-Update {
+    param (
+        [System.Collections.Generic.List[object]]$reindexedMappings,
+        [string]$targetDataFile,
+        [switch]$Group
+    )
+    try {
+        # Export reindexed mappings to CSV
+        $reindexedMappings | Select-Object Index, Path, CustomName |
+            Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
 
+        # Update variables for all mappings
+        foreach ($mapping in $reindexedMappings) {
+            $varInfo = Get-PoeVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
+            $mappingObj = [PSCustomObject]@{
+                Path = $mapping.Path
+                VariableInfo = $varInfo
+            }
+            Set-PoeGlobalVariable -Mapping $mappingObj
+        }
+
+        # Update $global:poeMappings for default storage
+        if (-not $Group) {
+            $global:poeMappings = $reindexedMappings
+        }
+    } catch {
+        Write-Error "Failed to export/update: $($_.Exception.Message)"
+    }
+}
 function Update-PoeLoaderScript {
     $loaderContent = @'
 # POE Loader Script - Automatically generated/updated by poe.ps1
@@ -250,7 +281,42 @@ $ErrorActionPreference = 'Continue'
         Set-Content -Path $loaderScriptPath -Value $loaderContent -Encoding UTF8 -NoNewline -ErrorAction Stop
     } catch { }
 }
+function Get-FolderSize {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$false)]
+        [string]$Path = (Get-Location).Path
+    )
 
+    try {
+        $fso = New-Object -ComObject Scripting.FileSystemObject
+        $folder = $fso.GetFolder($Path)
+        $sizeBytes = $folder.Size
+
+        # Determine human-readable format
+        if ($sizeBytes -lt 1KB) {
+            $sizeKB = $sizeBytes / 1KB
+            $sizeStr = "{0:N2} KB" -f $sizeKB
+        } 
+        elseif ($sizeBytes -lt 1MB) {
+            $sizeKB = [math]::Round($sizeBytes / 1KB)
+            $sizeStr = "{0} KB" -f $sizeKB
+        } 
+        elseif ($sizeBytes -lt 1GB) {
+            $sizeMB = [math]::Round($sizeBytes / 1MB)
+            $sizeStr = "{0} MB" -f $sizeMB
+        } 
+        else {
+            $sizeGB = [math]::Round($sizeBytes / 1GB)
+            $sizeStr = "{0} GB" -f $sizeGB
+        }
+
+        return $sizeStr
+    }
+    catch {
+        return $null
+    }
+}
 if ($Command -in 'add', 'add2', 'remove', 'rename', 'help') {
     if (-not (Test-Path $storageDir)) {
         try { New-Item -Path $storageDir -ItemType Directory -Force -ErrorAction Stop | Out-Null }
@@ -261,9 +327,13 @@ if ($Command -in 'add', 'add2', 'remove', 'rename', 'help') {
 
 # --- Handle Index-Based Directory Change ---
 if ($PSCmdlet.ParameterSetName -eq 'ChangeDirectory') {
-    # Retrieve the path for the specified index
-    $mapping = $global:poeMappings | Where-Object { $_.Index -eq $IndexParam } | Select-Object -First 1
+    if ($null -eq $global:PoeLastListedPaths) {
+        Write-Error "Session index cache is empty. Run 'poe list' first to populate indices for quick navigation."
+        return # Exit the script
+    }
 
+    # Retrieve the path using the index from the *last listed paths*
+    $mapping = $global:PoeLastListedPaths | Where-Object { $_.Index -eq $IndexParam } | Select-Object -First 1
     if ($mapping) {
         try {
             Set-Location -Path $mapping.Path -ErrorAction Stop
@@ -271,7 +341,7 @@ if ($PSCmdlet.ParameterSetName -eq 'ChangeDirectory') {
             Write-Error "Failed to change directory to '$($mapping.Path)': $($_.Exception.Message)"
         }
     } else {
-        Write-Error "No path found with index $IndexParam. Use 'poe list' to see available paths."
+        Write-Error "Index '$IndexParam' not found in the results of the last 'poe list' command. Run 'poe list' again to see available indices."
     }
     return  # Exit the script after handling the directory change
 }
@@ -374,23 +444,8 @@ switch ($Command.ToLower()) {
                     $currentIndex++
                 }
 
-                $reindexedMappings | Select-Object Index, Path, CustomName |
-                    Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
-
-                if (-not $PSBoundParameters.ContainsKey('Group')) {
-                    $global:poeMappings = $reindexedMappings
-                }
-
-                # Process all mappings in the target file to set variables
-                $updatedMappings = Get-PoeMappings -FilePath $targetDataFile
-                foreach ($mapping in $updatedMappings) {
-                    $varInfo = Get-PoeVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
-                    $mappingObj = [PSCustomObject]@{
-                        Path = $mapping.Path
-                        VariableInfo = $varInfo
-                    }
-                    Set-PoeGlobalVariable -Mapping $mappingObj
-                }
+                # Export and update variables
+                Export-And-Update -reindexedMappings $reindexedMappings -targetDataFile $targetDataFile -Group:$PSBoundParameters.ContainsKey('Group')
 
                 # Output success message
                 if ($PSBoundParameters.ContainsKey('Group')) {
@@ -423,35 +478,28 @@ switch ($Command.ToLower()) {
     
         # Load mappings from the correct file (bypass global variable)
         $mappings = Get-PoeMappings -FilePath $targetDataFile
+
+        $global:PoeLastListedPaths = $mappings
     
         if ($mappings.Count -eq 0) {
             Write-Host "No paths saved in $(if ($Group) { "group '$Group'" } else { 'default storage' })"
+            $global:PoeLastListedPaths = $null
             break
         }
     
         Write-Host ""
+        Write-Host "Paths in $(if ($Group) { "group '$Group'" } else { 'default storage' }) (Use 'poe [Index]' to navigate):"
+        Write-Host "--------------------------------------------------" # Optional separator
+ 
         $mappings | ForEach-Object {
             $varNameDisplay = $_.VariableInfo.Name
-            $sizeStr = "N/A"
-            try {
-                $folder = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($_.Path)
-                $sizeBytes = $folder.Size
-                if ($sizeBytes -lt 1KB) {
-                    $sizeKB = $sizeBytes / 1KB
-                    $sizeStr = "{0:N2} KB" -f $sizeKB
-                } elseif ($sizeBytes -lt 1MB) {
-                    $sizeKB = [math]::Round($sizeBytes / 1KB)
-                    $sizeStr = "{0} KB" -f $sizeKB
-                } elseif ($sizeBytes -lt 1GB) {
-                    $sizeMB = [math]::Round($sizeBytes / 1MB)
-                    $sizeStr = "{0} MB" -f $sizeMB
-                } else {
-                    $sizeGB = [math]::Round($sizeBytes / 1GB)
-                    $sizeStr = "{0} GB" -f $sizeGB
-                }
-            } catch { }
-            Write-Host (" {0,3} | {1,-12} | {2,-14} | {3}" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
+            $sizeStr = Get-FolderSize -Path $_.Path
+            if (-not $sizeStr) {
+                $sizeStr = "N/A"  # Fallback if there's an error
+            }
+            Write-Host ("`e[96m{0,3}`e[0m  | {1,-12} | {2,-14} | {3}" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
         }
+        Write-Host "--------------------------------------------------" 
     }
     'open' {
         if ($Index) {
