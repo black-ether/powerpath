@@ -1,4 +1,4 @@
-[CmdletBinding(DefaultParameterSetName = 'List')]
+[CmdletBinding(DefaultParameterSetName = 'Default')]
 param(
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'ChangeDirectory')]
     [int]$IndexParam,
@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Rename')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'List')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Help')]
+    [Parameter(Mandatory = $false, Position = 0, ParameterSetName = 'Default')]
     [ValidateSet('Add', 'Open', 'List', 'Remove', 'Rename', 'Help', 'ls', IgnoreCase = $true)]
     [string]$Command,
 
@@ -37,7 +38,16 @@ param(
 if ($Command -eq 'ls') {
     $Command = 'List'
 }
-
+if ($PSCmdlet.ParameterSetName -eq 'Default' -and -not $PSBoundParameters.ContainsKey('Command')) {
+    $poemapPath = Join-Path -Path $PSScriptRoot -ChildPath "poemap.ps1"
+    if (Test-Path $poemapPath) {
+        # Run poemap.ps1 - it will handle display AND populate $PoeLastListedPaths
+        & $poemapPath
+    } else {
+        Write-Warning "poemap.ps1 not found."
+    }
+    exit
+}
 
 Set-Variable -Name 'appName' -Value 'poe' -Option ReadOnly -Description 'Application name used for file naming and messages'
 $storageDir = $PSScriptRoot
