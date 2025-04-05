@@ -653,6 +653,7 @@ switch ($Command.ToLower()) {
         $mappings = Get-PoeMappings -FilePath $targetDataFile
 
         $global:PoeLastListedPaths = $mappings
+        $global:PoeLastListedSourceFile = $targetDataFile
     
         if ($mappings.Count -eq 0) {
             Write-Host "No paths saved in $(if ($Group) { "group '$Group'" } else { 'default storage' })"
@@ -661,7 +662,7 @@ switch ($Command.ToLower()) {
         }
     
         Write-Host ""
-        Write-Host "Paths in $(if ($Group) { "group '$Group'" } else { 'default storage' }) (Use 'poe [Index]' to navigate):"
+        Write-Host "Paths in $(if ($Group) { "group '$Group'" } else { 'default list' }) (Use 'poe [Index]' to navigate):"
         Write-Host "--------------------------------------------------" # Optional separator
  
         $mappings | ForEach-Object {
@@ -688,7 +689,7 @@ switch ($Command.ToLower()) {
             } else {
                 # Try to parse as an index number
                 if ([int]::TryParse($Index, [ref]$null)) {
-                    $mapping = $global:poeMappings | Where-Object { $_.Index -eq [int]$Index } | Select-Object -First 1
+                    $mapping = $global:PoeLastListedPaths | Where-Object { $_.Index -eq [int]$Index } | Select-Object -First 1
                     if ($mapping) {
                         $targetPath = $mapping.Path
                     } else {
@@ -723,15 +724,14 @@ switch ($Command.ToLower()) {
         if ($Index -le 0) { Write-Error "Invalid index"; break }
         
         # Determine the target file
-        if ($PSBoundParameters.ContainsKey('Group')) {
-            $targetDataFile = Join-Path $storageDir "poe_paths_$($Group.ToLower()).csv"
-        } else {
-            $targetDataFile = $dataFile
+        if (-not $global:PoeLastListedPaths -or -not $global:PoeLastListedSourceFile) {
+            Write-Error "No recent list found. Run 'poe list' first to populate paths."
+            return
         }
 
-        # Get mappings from the correct file
-        $mappings = [System.Collections.Generic.List[object]]@(Get-PoeMappings -FilePath $targetDataFile)
-        
+        $targetDataFile = $global:PoeLastListedSourceFile
+        $mappings = [System.Collections.Generic.List[object]]@($global:PoeLastListedPaths) 
+
         if ($Index -gt $mappings.Count) { Write-Error "Index out of range"; break }
         
         $mappingToRemove = $mappings | Where-Object { $_.Index -eq $Index } | Select-Object -First 1
@@ -776,7 +776,10 @@ switch ($Command.ToLower()) {
                 $global:poeMappings = $reindexedMappings
             }
 
-            Write-Host "Removed: $($mappingToRemove.Path) from $(if ($Group) { "group '$Group'" } else { 'default storage' })"
+            $groupName = if ($targetDataFile -ne $dataFile) { 
+                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'poe_paths_','' 
+            }
+            Write-Host "Removed index $Index from $(if ($groupName) { "group '$groupName'" } else { 'default list' })"
         } catch {
             Write-Error "Failed to remove path. Error: $($_.Exception.Message)"
         }
@@ -787,14 +790,14 @@ switch ($Command.ToLower()) {
         if ($NewName -match '^\d+$') { Write-Error "Invalid numeric name"; return }
 
         # Determine the target file
-        if ($PSBoundParameters.ContainsKey('Group')) {
-            $targetDataFile = Join-Path $storageDir "poe_paths_$($Group.ToLower()).csv"
-        } else {
-            $targetDataFile = $dataFile
+        if (-not $global:PoeLastListedPaths -or -not $global:PoeLastListedSourceFile) {
+            Write-Error "No recent list found. Run 'poe list' first to populate paths."
+            return
         }
 
         # Get mappings from the correct file
-        $mappings = [System.Collections.Generic.List[object]]@(Get-PoeMappings -FilePath $targetDataFile)
+        $targetDataFile = $global:PoeLastListedSourceFile
+        $mappings = [System.Collections.Generic.List[object]]@($global:PoeLastListedPaths) 
 
         # Rest of the validation logic (variable name conflicts, etc.)
         $allVariableNames = $mappings | ForEach-Object {
@@ -832,23 +835,17 @@ switch ($Command.ToLower()) {
             }
 
             # Reindex if needed (optional, but safe to include)
-            $reindexedMappings = [System.Collections.Generic.List[object]]::new()
-            $currentIndex = 1
-            foreach ($mapping in ($updatedData | Sort-Object Path)) {
-                $reindexedMappings.Add([PSCustomObject]@{
-                    Index      = $currentIndex
-                    Path       = $mapping.Path
-                    CustomName = $mapping.CustomName
-                })
-                $currentIndex++
-            }
+            $reindexedMappings = $updatedData
 
             # Save to the target file
             $reindexedMappings | Select-Object Index, Path, CustomName |
                 Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
 
             # Update global variables if this is the default storage
-            if (-not $PSBoundParameters.ContainsKey('Group')) {
+            $defaultDataFileFull = (Get-Item $dataFile).FullName
+            $targetDataFileFull = (Get-Item $targetDataFile).FullName
+            if ($targetDataFileFull -eq $defaultDataFileFull) {
+                # Only update global variables if modifying DEFAULT storage
                 $global:poeMappings = $reindexedMappings
                 # Re-process mappings to update variables
                 foreach ($mapping in $reindexedMappings) {
@@ -862,7 +859,10 @@ switch ($Command.ToLower()) {
             }
 
             # Output success message
-            Write-Host "Renamed index $Index to '$NewName' in $(if ($Group) { "group '$Group'" } else { 'default storage' })"
+            $groupName = if ($targetDataFile -ne $dataFile) { 
+                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'poe_paths_','' 
+            }
+            Write-Host "Renamed index $Index to '$NewName' in $(if ($groupName) { "group '$groupName'" } else { 'default list' })"
         } catch {
             Write-Error "Failed to rename entry. Error: $($_.Exception.Message)"
         }
