@@ -359,10 +359,11 @@ function Show-Tree {
         [string]$indent = "",
         [bool]$isLast = $true,
         [bool]$showHidden = $false,
+        [bool]$DirectoryOnly = $true,
         [ref]$IndexMap  # Correct parameter name for the counter reference
     )
 
-    $excludedDirs = @('*_cache', '__pycache__', 'cache', '.ruff_cache')
+    $excludedDirs = @('*_cache', '__pycache__', 'cache')
 
     if ($currentDepth -gt $maxDepth) { return }
 
@@ -373,8 +374,9 @@ function Show-Tree {
     if ($showHidden) { $params.Force = $true }
 
     $items = @(Get-ChildItem @params | Where-Object { 
-        (-not $DirectoryOnly -or $_.PSIsContainer) -and
-        -not ($_.PSIsContainer -and ($excludedDirs | Where-Object { $_.Name -like $_ }))
+        $item = $_  # Capture the current directory/file item
+        (-not $DirectoryOnly -or $item.PSIsContainer) -and
+        -not ($item.PSIsContainer -and ($excludedDirs | Where-Object { $item.Name -like $_ }))
     } | Sort-Object Name)
 
     for ($i = 0; $i -lt $items.Count; $i++) {
@@ -437,11 +439,13 @@ if ($Command -eq 'Tree') {
     }
     if ($All) { $params.Force = $true }
 
+    $excludedDirs = @('*_cache', '__pycache__', 'cache')
     $items = Get-ChildItem @params | 
     Where-Object { 
-        (-not $DirectoryOnly -or $_.PSIsContainer) -and
-        -not ($_.PSIsContainer -and $excludedDirs -contains $_.Name)
-        } | 
+        $item = $_  # Capture the current directory/file item
+        (-not $DirectoryOnly -or $item.PSIsContainer) -and
+        -not ($item.PSIsContainer -and ($excludedDirs | Where-Object { $item.Name -like $_ }))
+    } | 
         Sort-Object Name
 
     # Initialize index if -Index is used
