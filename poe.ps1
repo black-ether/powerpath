@@ -389,6 +389,7 @@ function Show-Tree {
         # Prepare display name with index if enabled
         if ($IndexMap) {
             $displayName = "[$($IndexMap.Value)] $($item.Name)"
+            Set-Variable -Name ($IndexMap.Value) -Value $item.FullName -Scope Global
             $IndexMap.Value++
         } else {
             $displayName = $item.Name
@@ -463,7 +464,10 @@ if ($Command -eq 'Tree') {
         if ($item.PSIsContainer) {
             Write-Host "$prefix" -NoNewline -ForegroundColor DarkGray
             Write-Host "$($PSStyle.Bold)$($PSStyle.Foreground.BrightYellow)$displayName$($PSStyle.Reset)"
-            if ($IndexMap) { $counter++ }
+            if ($IndexMap) {
+                Set-Variable -Name $counter -Value $item.FullName -Scope Global
+                $counter++ 
+            }
 
             if ($LevelofDepth -ge 1) {
                 $childIndent = if ($isLastItem) { "    " } else { "│   " }
@@ -485,7 +489,10 @@ if ($Command -eq 'Tree') {
             if (-not $DirectoryOnly) {
                 Write-Host "$prefix" -NoNewline -ForegroundColor DarkGray
                 Write-Host $displayName -ForegroundColor Gray
-                if ($IndexMap) { $counter++ }
+                if ($IndexMap) { 
+                    Set-Variable -Name $counter -Value $item.FullName -Scope Global
+                    $counter++ 
+                }
             }
         }
     }
