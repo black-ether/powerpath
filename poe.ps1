@@ -7,36 +7,17 @@ param(
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Rename')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'List')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Help')]
-    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Tree')]
     [Parameter(Mandatory = $false, Position = 0, ParameterSetName = 'Default')]
-    [ValidateSet('Add', 'Open', 'List', 'Remove', 'Rename', 'Help', 'ls', 'Tree', IgnoreCase = $true)]
+    [ValidateSet('Add', 'Open', 'List', 'Remove', 'Rename', 'Help', 'ls', IgnoreCase = $true)]
     [string]$Command,
 
-    # [Parameter(Mandatory = $false, ParameterSetName = 'Tree')]
     [Parameter(Mandatory = $false, ParameterSetName = 'Add')]
     [Alias('p')]
     [string]$Path = (Get-Location).Path,
 
-    [Parameter(Mandatory = $false, ParameterSetName = 'Tree')]
-    [ValidateScript({$_ -ge 0})]
-    [Alias('l')]
-    [int]$LevelofDepth = 1,
-
     [Parameter(Mandatory = $false, ParameterSetName = 'Add')]
-    # [Parameter(Mandatory = $false, ParameterSetName = 'Rename')]
-    [Parameter(Mandatory = $false, ParameterSetName = 'Remove')]
     [Alias('g')]
     [string]$Group,
-
-    [Parameter(Mandatory = $false, ParameterSetName = 'List')]
-
-    [Parameter(Mandatory = $false, ParameterSetName = 'Tree')]
-    [Alias('d')]
-    [switch]$DirectoryOnly,
-
-    [Parameter(Mandatory = $false, ParameterSetName = 'Tree')]
-    [Alias('i')]
-    [switch]$IndexMap,
 
     [Parameter(Mandatory = $false, ParameterSetName = 'List')]
     [Alias('a')]
@@ -350,154 +331,6 @@ if ($Command -in 'add', 'add2', 'remove', 'rename', 'help') {
     Update-PoeLoaderScript
 }
 
-# Inside the main script logic (after parameter declarations):
-function Show-Tree {
-    param(
-        [string]$currentPath,
-        [int]$currentDepth,
-        [int]$maxDepth,
-        [string]$indent = "",
-        [bool]$isLast = $true,
-        [bool]$showHidden = $false,
-        [bool]$DirectoryOnly = $true,
-        [ref]$IndexMap  # Correct parameter name for the counter reference
-    )
-
-    $excludedDirs = @('*_cache', '__pycache__', 'cache')
-
-    if ($currentDepth -gt $maxDepth) { return }
-
-    $params = @{
-        Path        = $currentPath
-        ErrorAction = 'SilentlyContinue'
-    }
-    if ($showHidden) { $params.Force = $true }
-
-    $items = @(Get-ChildItem @params | Where-Object { 
-        $item = $_  # Capture the current directory/file item
-        (-not $DirectoryOnly -or $item.PSIsContainer) -and
-        -not ($item.PSIsContainer -and ($excludedDirs | Where-Object { $item.Name -like $_ }))
-    } | Sort-Object Name)
-
-    for ($i = 0; $i -lt $items.Count; $i++) {
-        $item = $items[$i]
-        $isLastItem = ($i -eq $items.Count - 1)
-        
-        $prefix = if ($isLastItem) { "└── " } else { "├── " }
-        $fileIndent = if ($currentDepth -eq 0) { "" } else { $indent }
-        
-        # Prepare display name with index if enabled
-        if ($IndexMap) {
-            $displayName = "[$($IndexMap.Value)] $($item.Name)"
-            Set-Variable -Name ($IndexMap.Value) -Value $item.FullName -Scope Global
-            $IndexMap.Value++
-        } else {
-            $displayName = $item.Name
-        }
-
-        if ($item.PSIsContainer) {
-            Write-Host "$fileIndent$prefix" -NoNewline -ForegroundColor DarkGray
-            Write-Host "$($PSStyle.Bold)$($PSStyle.Foreground.Yellow)$displayName$($PSStyle.Reset)"
-
-            $newIndent = if ($isLastItem) { "    " } else { "│   " }
-            $childParams = @{
-                currentPath  = $item.FullName
-                currentDepth = ($currentDepth + 1)
-                maxDepth     = $maxDepth
-                indent       = ($indent + $newIndent)
-                isLast       = $isLastItem
-                showHidden   = $showHidden
-            }
-            if ($IndexMap) {
-                $childParams['IndexMap'] = $IndexMap  # Pass the reference to child calls
-            }
-            Show-Tree @childParams
-        }
-        else {
-            if (-not $DirectoryOnly) {
-                Write-Host "$fileIndent$prefix" -NoNewline -ForegroundColor DarkGray
-                Write-Host $displayName -ForegroundColor Gray
-            }
-        }
-    }
-}
-
-# Handle 'Tree' command
-if ($Command -eq 'Tree') {
-    try {
-        $resolvedPath = Resolve-Path $Path -ErrorAction Stop
-    }
-    catch {
-        Write-Host "Invalid path: $Path" -ForegroundColor Red
-        exit
-    }
-
-    Write-Host " $resolvedPath" -ForegroundColor DarkGray
-
-    $params = @{
-        Path        = $resolvedPath
-        ErrorAction = 'SilentlyContinue'
-    }
-    if ($All) { $params.Force = $true }
-
-    $excludedDirs = @('*_cache', '__pycache__', 'cache')
-    $items = Get-ChildItem @params | 
-    Where-Object { 
-        $item = $_  # Capture the current directory/file item
-        (-not $DirectoryOnly -or $item.PSIsContainer) -and
-        -not ($item.PSIsContainer -and ($excludedDirs | Where-Object { $item.Name -like $_ }))
-    } | 
-        Sort-Object Name
-
-    # Initialize index if -Index is used
-    $counter = 1 
-
-    for ($i = 0; $i -lt $items.Count; $i++) {
-        $item = $items[$i]
-        $isLastItem = ($i -eq $items.Count - 1)
-        
-        $prefix = if ($isLastItem) { "└── " } else { "├── " }
-        
-        # Prepare display name with index if enabled
-        $displayName = if ($IndexMap) { "[$counter] $($item.Name)" } else { $item.Name }
-
-        if ($item.PSIsContainer) {
-            Write-Host "$prefix" -NoNewline -ForegroundColor DarkGray
-            Write-Host "$($PSStyle.Bold)$($PSStyle.Foreground.BrightYellow)$displayName$($PSStyle.Reset)"
-            if ($IndexMap) {
-                Set-Variable -Name $counter -Value $item.FullName -Scope Global
-                $counter++ 
-            }
-
-            if ($LevelofDepth -ge 1) {
-                $childIndent = if ($isLastItem) { "    " } else { "│   " }
-                $showTreeParams = @{
-                    currentPath  = $item.FullName
-                    currentDepth = 1
-                    maxDepth     = $LevelofDepth
-                    indent       = $childIndent
-                    isLast       = $false
-                    showHidden   = $All.IsPresent
-                }
-                if ($IndexMap) {
-                    $showTreeParams['IndexMap'] = [ref]$counter  # Correct parameter name
-                }
-                Show-Tree @showTreeParams
-            }
-        }
-        else {
-            if (-not $DirectoryOnly) {
-                Write-Host "$prefix" -NoNewline -ForegroundColor DarkGray
-                Write-Host $displayName -ForegroundColor Gray
-                if ($IndexMap) { 
-                    Set-Variable -Name $counter -Value $item.FullName -Scope Global
-                    $counter++ 
-                }
-            }
-        }
-    }
-    exit
-}
 # --- Handle Index-Based Directory Change ---
 if ($PSCmdlet.ParameterSetName -eq 'ChangeDirectory') {
     if ($null -eq $global:PoeLastListedPaths) {
