@@ -135,7 +135,12 @@ function Show-StorageInfo {
     else {
         # Handle regular folder
         $folderSizeStr = Get-FolderSize -Path $targetPath
-        $driveLetter = (Get-Item -Path $targetPath).PSDrive.Name.ToUpper()
+        $item = Get-Item -Path $targetPath -ErrorAction SilentlyContinue
+        if (-not $item) {
+            Write-Warning "Unable to access path: $targetPath"
+            return
+        }
+        $driveLetter = $item.PSDrive.Name.ToUpper()
 
         try {
             $drive = Get-PSDrive -Name $driveLetter -PSProvider FileSystem
