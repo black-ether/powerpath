@@ -5,27 +5,53 @@ param(
 
 Import-Module "$PSScriptRoot\Lib\visual_utils\StorageDisplay.psm1"
 
+# Initialize global variables if not set
+if (-not $global:ASDPrevDir) { $global:ASDPrevDir = @() }
+if (-not $global:PoeLastListedPaths) { $global:PoeLastListedPaths = @() }
+
+# Handle '-' (go back)
+if ($Target -eq '-') {
+    if ($global:ASDPrevDir.Count -eq 0) {
+        Write-Error "No previous directory stored"
+        exit 1
+    }
+    $prev = $global:ASDPrevDir[-1]
+    $global:ASDPrevDir = $global:ASDPrevDir[0..($global:ASDPrevDir.Count-2)]
+    Set-Location -LiteralPath $prev
+    exit
+}
+
 # Handle index-based navigation
 if ($Target -match '^\d+$') {
     $IndexParam = [int]$Target
 
     if (-not $global:PoeLastListedPaths) {
-        Write-Error "No session index cache. Run 'asd' first to populate indices."
+        Write-Error "No session index cache. Run 'asd' first."
         exit 1
     }
 
     $mapping = $global:PoeLastListedPaths | Where-Object Index -eq $IndexParam | Select-Object -First 1
     if (-not $mapping) {
-        Write-Error "Index '$IndexParam' not found in last listing."
+        Write-Error "Index '$IndexParam' not found."
         exit 1
     }
 
-    Set-Location -LiteralPath $mapping.Path
-    & $PSCommandPath  # Re-run asd.ps1 in the new directory
+    # Record previous directory before changing
+    $currentBeforeChange = $PWD.Path
+    try {
+        Set-Location -LiteralPath $mapping.Path -ErrorAction Stop
+    } catch {
+        Write-Error "Failed to navigate to path: $($mapping.Path)"
+        exit 1
+    }
+    # Add to stack *before* re-running (avoids recursion)
+    if ($PWD.Path -ne $currentBeforeChange) {
+        $global:ASDPrevDir += $currentBeforeChange
+    }
     exit
 }
 
-# Resolve the path and check if it exists
+# Handle direct paths (e.g., 'asd D:\')
 try {
     $resolvedPath = Resolve-Path -LiteralPath $Target -ErrorAction Stop
     if (-not (Test-Path -LiteralPath $resolvedPath.Path -PathType Container)) {
@@ -33,6 +59,11 @@ try {
         exit 1
     }
     $targetPath = $resolvedPath.Path # Use the fully qualified path string
+    $currentBeforeChange = $PWD.Path
+    Set-Location -LiteralPath $targetPath
+    if ($PWD.Path -ne $currentBeforeChange) {
+        $global:ASDPrevDir += $currentBeforeChange
+    }
 } catch {
     Write-Host "Error: Path not found or invalid - $Target" -ForegroundColor Red
     Write-Host $_.Exception.Message -ForegroundColor DarkRed
@@ -43,6 +74,7 @@ try {
 
 # Get sorted directories
 $folders = Get-ChildItem -Path $targetPath -Directory | Sort-Object Name
+$files = Get-ChildItem -Path $targetPath -File
 $global:PoeLastListedPaths = @()
 for ($i = 0; $i -lt $folders.Count; $i++) {
     $folder = $folders[$i]
@@ -59,7 +91,7 @@ for ($i = 0; $i -lt $folders.Count; $i++) {
 
 # Display header
 
-Write-Host "$($folders.Count) Folders in path: " -NoNewline -ForegroundColor DarkGray
+Write-Host "$($files.Count) Files, $($folders.Count) Folders in path: " -NoNewline -ForegroundColor DarkGray
 Write-Host $targetPath -ForegroundColor DarkGray
 Write-Host ""
 
