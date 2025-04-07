@@ -1,4 +1,3 @@
-
 param(
     [Parameter(Position=0)]
     [string]$Target = "." 
@@ -21,15 +20,15 @@ if ($Target -match '^\d+$') {
         exit 1
     }
 
-    Set-Location -Path $mapping.Path
+    Set-Location -LiteralPath $mapping.Path
     & $PSCommandPath  # Re-run asd.ps1 in the new directory
     exit
 }
 
 # Resolve the path and check if it exists
 try {
-    $resolvedPath = Resolve-Path -Path $Target -ErrorAction Stop
-    if (-not (Test-Path -Path $resolvedPath.Path -PathType Container)) {
+    $resolvedPath = Resolve-Path -LiteralPath $Target -ErrorAction Stop
+    if (-not (Test-Path -LiteralPath $resolvedPath.Path -PathType Container)) {
         Write-Host "Error: Path is not a valid folder - $($resolvedPath.Path)" -ForegroundColor Red
         exit 1
     }
@@ -57,7 +56,6 @@ for ($i = 0; $i -lt $folders.Count; $i++) {
         }
     }
 }
-
 
 # Display header
 
@@ -101,7 +99,6 @@ if ($folders.Count -gt 0) {
 }
 
 Write-Host "" 
-
 Write-StorageInfo -Path $PWD.Path
 $separator = "─" * ([Math]::Min([Console]::WindowWidth, 120) - 1)
 Write-Host $separator -ForegroundColor DarkGray

@@ -232,7 +232,7 @@ function Invoke-TreeRecursion {
     $excludedDirs = $ExcludeFolder
     $localAnsiReset = "$([char]0x1b)[0m"
 
-    $gciParams = @{ Path = $currentPath; ErrorAction = 'SilentlyContinue' }
+    $gciParams = @{ LiteralPath = $BasePath; ErrorAction = 'SilentlyContinue' }
     if ($showHidden) { $gciParams.Force = $true }
 
     $items = @(Get-ChildItem @gciParams | Where-Object {
@@ -281,7 +281,9 @@ function Invoke-TreeRecursion {
                     $folderSize = (Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force:$showHidden -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum -ErrorAction SilentlyContinue).Sum
                     if ($null -eq $folderSize) { $folderSize = 0 } # Handle empty/inaccessible
                     $formattedFolderSize = Format-Bytes $folderSize -Concise
-                    $folderSizePart = " $($LocalColorSettings['path'])$formattedFolderSize$localAnsiReset"
+                    # --- Conditional Color ---
+                    $sizeColor = if ($folderSize -ge 1GB) { "$([char]0x1b)[1;90m" } else { $LocalColorSettings['path'] }
+                    $folderSizePart = " $sizeColor$formattedFolderSize$localAnsiReset"
                 } catch {
                     Write-Verbose "Could not calculate size for '$($item.FullName)': $($_.Exception.Message)"
                     # $folderSizePart remains "" if calculation fails
@@ -326,42 +328,46 @@ function Invoke-TreeRecursion {
 
 # --- Main Script Execution (Default Set) ---
 
-# 1. Resolve Path (Unchanged)
+# 1. Resolve Path
 try {
-    $resolvedPath = Resolve-Path -Path $Path -ErrorAction Stop
+    $resolvedPath = Resolve-Path -LiteralPath $Path -ErrorAction Stop
     if (-not (Test-Path -LiteralPath $resolvedPath.ProviderPath -PathType Container)) { throw "'$($resolvedPath.ProviderPath)' is not a directory." }
     $BasePath = $resolvedPath.ProviderPath
+    if ($null -eq $BasePath -or $BasePath -eq '') {
+        Write-Error "Critical error: BasePath could not be determined from the input path '$Path'. Please check the path and permissions. Exiting."
+        exit 1
+    }
 } catch { Write-Error "Error resolving path '$Path': $($_.Exception.Message)"; exit 1 }
 
-# 2. Parse Level (Unchanged)
+# 2. Parse Level
 if ($Level -is [string] -and $Level -match '^\d+$') { $MaxDepth = [int]$Level }
 elseif ($Level -is [int]) { $MaxDepth = $Level }
 else { Write-Warning "Invalid -Level '$Level'. Using 0."; $MaxDepth = 0 }
 
-# 3. Init Index (Unchanged)
+# 3. Init Index
 $Script:dsa_index_counter = 1; $indexRef = $null
 if ($Index.IsPresent) { $indexRef = [ref]$Script:dsa_index_counter }
 
-# 4. Prep Exclude List (Unchanged)
+# 4. Prep Exclude List
 $ExcludeExtensionsList = @()
 if ($PSBoundParameters.ContainsKey('Exclude')) {
     $ExcludeExtensionsList = $Exclude | ForEach-Object { $_.ToLowerInvariant().TrimStart('.') }
 }
 
-# 5. Init Displayed Counters (Unchanged)
+# 5. Init Displayed Counters
 $Script:displayedFolders = 0
 $Script:displayedFiles = 0
 $displayedFoldersRef = [ref]$Script:displayedFolders
 $displayedFilesRef = [ref]$Script:displayedFiles
 
-# 6. Print Root Path (Unchanged conditional)
+# 6. Print Root Path
 if ($ShowPathInfo.IsPresent) {
      Write-Host ""
      Write-Host " $($ColorSettings['path'])$BasePath$($AnsiReset)"
 }
 
-# 7. Get Top-Level Items (Unchanged filtering)
-$gciParams = @{ Path = $BasePath; ErrorAction = 'SilentlyContinue' }
+# 7. Get Top-Level Items
+$gciParams = @{ LiteralPath = $BasePath; ErrorAction = 'SilentlyContinue' }
 if ($All.IsPresent) { $gciParams.Force = $true }
 $excludedDirs = $ExcludeFolder
 $topLevelItems = @(Get-ChildItem @gciParams | Where-Object {
@@ -414,7 +420,9 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
                 $folderSize = (Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force:$All.IsPresent -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum -ErrorAction SilentlyContinue).Sum
                 if ($null -eq $folderSize) { $folderSize = 0 } # Handle empty/inaccessible
                 $formattedFolderSize = Format-Bytes $folderSize -Concise
-                $folderSizePart = " $($ColorSettings['path'])$formattedFolderSize$AnsiReset" # Use main scope colors/reset
+                # --- Conditional Color ---
+                $sizeColor = if ($folderSize -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['path'] }
+                $folderSizePart = " $sizeColor$formattedFolderSize$AnsiReset"
             } catch {
                  Write-Verbose "Could not calculate size for '$($item.FullName)': $($_.Exception.Message)"
                  # $folderSizePart remains "" if calculation fails
@@ -457,12 +465,11 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
 Write-Verbose "Tree display finished. Displayed Folders: $Script:displayedFolders, Files: $Script:displayedFiles"
 
 # 9. Calculate and Display Bottom Info (CONDITIONAL on -n)
-# (This section remains unchanged from the previous version)
 if ($ShowPathInfo.IsPresent) {
     Write-Host ""
     try {
         # Calculate Total Stats
-        $gciTotalStatsParams = @{ Path = $BasePath; Recurse = $true; ErrorAction = 'SilentlyContinue' }
+        $gciTotalStatsParams = @{ LiteralPath = $BasePath; Recurse = $true; ErrorAction = 'SilentlyContinue' }
         if ($All.IsPresent) { $gciTotalStatsParams.Force = $true }
         $allItemsForTotalStats = @(Get-ChildItem @gciTotalStatsParams)
         $totalFolders = ($allItemsForTotalStats | Where-Object { $_.PSIsContainer }).Count
