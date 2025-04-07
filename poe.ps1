@@ -1,7 +1,5 @@
 [CmdletBinding(DefaultParameterSetName = 'Default')]
 param(
-    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'ChangeDirectory')]
-    [int]$IndexParam,
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Add')] 
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Rename')]
@@ -33,16 +31,6 @@ param(
 )
 if ($Command -eq 'ls') {
     $Command = 'List'
-}
-if ($PSCmdlet.ParameterSetName -eq 'Default' -and -not $PSBoundParameters.ContainsKey('Command')) {
-    $poemapPath = Join-Path -Path $PSScriptRoot -ChildPath "poemap.ps1"
-    if (Test-Path $poemapPath) {
-        # Run poemap.ps1 - it will handle display AND populate $PoeLastListedPaths
-        & $poemapPath
-    } else {
-        Write-Warning "poemap.ps1 not found."
-    }
-    exit
 }
 
 Set-Variable -Name 'appName' -Value 'poe' -Option ReadOnly -Description 'Application name used for file naming and messages'
@@ -329,27 +317,6 @@ if ($Command -in 'add', 'add2', 'remove', 'rename', 'help') {
         catch { Write-Error "Failed create dir '$storageDir'"; exit 1 }
     }
     Update-PoeLoaderScript
-}
-
-# --- Handle Index-Based Directory Change ---
-if ($PSCmdlet.ParameterSetName -eq 'ChangeDirectory') {
-    if ($null -eq $global:PoeLastListedPaths) {
-        Write-Error "Session index cache is empty. Run 'poe list' first to populate indices for quick navigation."
-        return # Exit the script
-    }
-
-    # Retrieve the path using the index from the *last listed paths*
-    $mapping = $global:PoeLastListedPaths | Where-Object { $_.Index -eq $IndexParam } | Select-Object -First 1
-    if ($mapping) {
-        try {
-            Set-Location -Path $mapping.Path -ErrorAction Stop
-        } catch {
-            Write-Error "Failed to change directory to '$($mapping.Path)': $($_.Exception.Message)"
-        }
-    } else {
-        Write-Error "Index '$IndexParam' not found in the results of the last 'poe list' command. Run 'poe list' again to see available indices."
-    }
-    return  # Exit the script after handling the directory change
 }
 function Update-MasterList {
     $masterFile = Join-Path $storageDir "poe_masterpaths.csv"
