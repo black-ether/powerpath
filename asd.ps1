@@ -1,6 +1,12 @@
 param(
     [Parameter(Position=0)]
-    [string]$Target = "." 
+    [string]$Target = "." ,
+
+    [Alias("df")]
+    [int]$DisplayFiles = -1,
+    
+    [Alias("dd")]
+    [int]$DisplayDirectories = -1
 )
 
 Import-Module "$PSScriptRoot\Lib\visual_utils\StorageDisplay.psm1"
@@ -8,6 +14,47 @@ Import-Module "$PSScriptRoot\Lib\visual_utils\StorageDisplay.psm1"
 # Initialize global variables if not set
 $global:ASDPrevDir = $global:ASDPrevDir ?? @()
 $global:PoeLastListedPaths = $global:PoeLastListedPaths ?? @()
+
+# --- Config Management ---
+$configPath = Join-Path $PSScriptRoot ".config\settings.json"
+
+# Ensure config directory exists
+if (-not (Test-Path (Split-Path $configPath -Parent))) {
+    New-Item -ItemType Directory -Path (Split-Path $configPath -Parent) -Force | Out-Null
+}
+
+# Load or initialize config
+try {
+    $config = if (Test-Path $configPath) {
+        Get-Content $configPath -Raw | ConvertFrom-Json
+    } else {
+        [PSCustomObject]@{
+            DisplayFiles = 1
+            DisplayDirectories = 1
+        }
+    }
+} catch {
+    Write-Host "Invalid config, resetting to defaults" -ForegroundColor Red
+    $config = [PSCustomObject]@{
+        DisplayFiles = 1
+        DisplayDirectories = 1
+    }
+}
+
+# Update config if valid parameters provided
+$needsSave = $false
+if ($DisplayFiles -in 0,1) {
+    $config.DisplayFiles = $DisplayFiles
+    $needsSave = $true
+}
+if ($DisplayDirectories -in 0,1) {
+    $config.DisplayDirectories = $DisplayDirectories
+    $needsSave = $true
+}
+if ($needsSave) {
+    $config | ConvertTo-Json | Out-File $configPath -Force
+}
+
 
 # Handle '-' (go back)
 if ($Target -eq '-') {
@@ -80,8 +127,8 @@ try {
 # --- Folder Listing Logic ---
 
 # Get sorted directories
-$showFolders = $true
-$showFiles = $true
+$showFiles = $config.DisplayFiles -eq 1
+$showFolders = $config.DisplayDirectories -eq 1
 
 $folders = if ($showFolders) { Get-ChildItem -Path $targetPath -Directory | Sort-Object Name } else { @() }
 $files = if ($showFiles) { Get-ChildItem -Path $targetPath -File | Sort-Object Name } else { @() }
