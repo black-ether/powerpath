@@ -80,18 +80,23 @@ try {
 # --- Folder Listing Logic ---
 
 # Get sorted directories
-$folders = Get-ChildItem -Path $targetPath -Directory | Sort-Object Name
-$files = Get-ChildItem -Path $targetPath -File
+$showFolders = $true
+$showFiles = $true
+
+$folders = if ($showFolders) { Get-ChildItem -Path $targetPath -Directory | Sort-Object Name } else { @() }
+$files = if ($showFiles) { Get-ChildItem -Path $targetPath -File | Sort-Object Name } else { @() }
+$itemsToDisplay = @($folders) + @($files)
+
 $global:PoeLastListedPaths = @()
-for ($i = 0; $i -lt $folders.Count; $i++) {
-    $folder = $folders[$i]
+for ($i = 0; $i -lt $itemsToDisplay.Count; $i++) {
+    $item = $itemsToDisplay[$i]
     $global:PoeLastListedPaths += [PSCustomObject]@{
         Index          = $i + 1
-        Path           = $folder.FullName
-        CustomName     = $folder.Name
+        Path           = $item.FullName
+        CustomName     = $item.Name
         VariableInfo   = @{
-            Name = $folder.Name
-            Type = "FolderName"
+            Name = $item.Name
+            Type = if ($item.PSIsContainer) { "FolderName" } else { "FileName" }
         } | ConvertTo-Json -Compress  
     }
 }
@@ -100,10 +105,10 @@ for ($i = 0; $i -lt $folders.Count; $i++) {
 Write-Host $targetPath -ForegroundColor DarkGray
 Write-Host ""
 
-if ($folders.Count -gt 0) {
-    # Calculate formatting parameters
-    $maxIndexLength = "[$($folders.Count)]".Length
-    $maxNameLength = ($folders.Name | Measure-Object -Maximum -Property Length).Maximum
+# Calculate formatting parameters
+if ($itemsToDisplay.Count -gt 0) {
+    $maxIndexLength = "[$($itemsToDisplay.Count)]".Length
+    $maxNameLength = ($itemsToDisplay.Name | Measure-Object -Maximum -Property Length).Maximum
     $maxNameLength = [Math]::Max($maxNameLength, 5) 
     $totalWidth = $maxIndexLength + $maxNameLength + 3
 
@@ -113,10 +118,10 @@ if ($folders.Count -gt 0) {
 
     # Create formatted strings with aligned indexes
     $formattedFolders = @()
-    for ($i = 0; $i -lt $folders.Count; $i++) {
+    for ($i = 0; $i -lt $itemsToDisplay.Count; $i++) {
         $index = $i + 1
         $indexStr = "[$index]".PadRight($maxIndexLength)
-        $formattedFolders += "$indexStr $($folders[$i].Name)"
+        $formattedFolders += "$indexStr $($itemsToDisplay[$i].Name)"
     }
 
     # Manual column display
@@ -132,7 +137,7 @@ if ($folders.Count -gt 0) {
         Write-Host $line -ForegroundColor DarkYellow
     }
 } else {
-    Write-Host "No folders found in this path." -ForegroundColor DarkGray
+    Write-Host "No items to display." -ForegroundColor DarkGray
 }
 
 Write-Host "" 
