@@ -6,8 +6,8 @@ param(
 Import-Module "$PSScriptRoot\Lib\visual_utils\StorageDisplay.psm1"
 
 # Initialize global variables if not set
-if (-not $global:ASDPrevDir) { $global:ASDPrevDir = @() }
-if (-not $global:PoeLastListedPaths) { $global:PoeLastListedPaths = @() }
+$global:ASDPrevDir = $global:ASDPrevDir ?? @()
+$global:PoeLastListedPaths = $global:PoeLastListedPaths ?? @()
 
 # Handle '-' (go back)
 if ($Target -eq '-') {
@@ -16,8 +16,14 @@ if ($Target -eq '-') {
         exit 1
     }
     $prev = $global:ASDPrevDir[-1]
-    $global:ASDPrevDir = $global:ASDPrevDir[0..($global:ASDPrevDir.Count-2)]
-    Set-Location -LiteralPath $prev
+    try {
+        Set-Location -LiteralPath $prev -ErrorAction Stop
+    } catch {
+        Write-Error "Failed to navigate back to: $prev"
+        exit 1
+    }
+    $global:ASDPrevDir = $global:ASDPrevDir[0..($global:ASDPrevDir.Count - 2)]
+    & $PSCommandPath
     exit
 }
 
@@ -25,7 +31,7 @@ if ($Target -eq '-') {
 if ($Target -match '^\d+$') {
     $IndexParam = [int]$Target
 
-    if (-not $global:PoeLastListedPaths) {
+    if (-not $global:PoeLastListedPaths.Count) {
         Write-Error "No session index cache. Run 'asd' first."
         exit 1
     }
@@ -48,6 +54,7 @@ if ($Target -match '^\d+$') {
     if ($PWD.Path -ne $currentBeforeChange) {
         $global:ASDPrevDir += $currentBeforeChange
     }
+    & $PSCommandPath
     exit
 }
 
@@ -79,19 +86,17 @@ $global:PoeLastListedPaths = @()
 for ($i = 0; $i -lt $folders.Count; $i++) {
     $folder = $folders[$i]
     $global:PoeLastListedPaths += [PSCustomObject]@{
-        Index = $i + 1
-        Path = $folder.FullName
-        CustomName = $folder.Name  # Use folder name as CustomName
-        VariableInfo = [PSCustomObject]@{
+        Index          = $i + 1
+        Path           = $folder.FullName
+        CustomName     = $folder.Name
+        VariableInfo   = @{
             Name = $folder.Name
             Type = "FolderName"
-        }
+        } | ConvertTo-Json -Compress  
     }
 }
 
 # Display header
-
-Write-Host "$($files.Count) Files, $($folders.Count) Folders in path: " -NoNewline -ForegroundColor DarkGray
 Write-Host $targetPath -ForegroundColor DarkGray
 Write-Host ""
 
@@ -131,6 +136,7 @@ if ($folders.Count -gt 0) {
 }
 
 Write-Host "" 
+Write-Host "$($files.Count) Files, $($folders.Count) Folders     " -NoNewline -ForegroundColor DarkGray
 Write-StorageInfo -Path $PWD.Path
 $separator = "─" * ([Math]::Min([Console]::WindowWidth, 120) - 1)
 Write-Host $separator -ForegroundColor DarkGray
