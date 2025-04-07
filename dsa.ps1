@@ -100,10 +100,7 @@ $([char]0x1b)[1;92mCONFIG:$([char]0x1b)[0m
     Colors saved to: $(Get-DSAColorConfigPath)
 "@
 }
-
 # --- Helper Functions ---
-# (Get-DSAColorConfigPath, Load-DSAColorSettings, Save-DSAColorSettings - Unchanged)
-# (Format-Bytes - Unchanged)
 function Get-DSAColorConfigPath {
     $configDirBase = if ($env:OS -eq 'Windows_NT') {
         $localAppData = $env:LOCALAPPDATA
@@ -266,19 +263,35 @@ function Invoke-TreeRecursion {
             # --- NEW: Calculate and Format Folder File Count ---
             $folderCountPart = ""
             if ($ShowFolderFileCountParam) {
-                try {
-                    $countParams = @{ LiteralPath = $item.FullName; File = $true; ErrorAction = 'Stop' }
-                    if ($showHidden) { $countParams.Force = $true } # Respect hidden flag for count
-                    $filesInFolderCount = (Get-ChildItem @countParams).Count
-                    $folderCountPart = " $($LocalColorSettings['path'])[$filesInFolderCount files]$localAnsiReset"
-                } catch {
-                    # Ignore errors (e.g., access denied), don't show count for this folder
-                    Write-Verbose "Could not count files in '$($item.FullName)': $($_.Exception.Message)"
-                }
+                $countParams = @{ LiteralPath = $item.FullName; ErrorAction = 'SilentlyContinue' } # Match GCI error action
+                if ($showHidden) { $countParams.Force = $true }
+
+                # Count files and directories directly within the current folder (Depth 1)
+                $filesCount = (Get-ChildItem @countParams -File).Count
+                $dirsCount = (Get-ChildItem @countParams -Directory).Count
+
+                # Format the output string
+                $folderCountPart = " $($LocalColorSettings['path'])[$($filesCount)/$($dirsCount) | F/D]$localAnsiReset"
             }
             # --- Print folder name + optional count ---
-            Write-Host "$indent$coloredPrefix$indexPart$namePart$folderCountPart"
+            $folderSizePart = ""
+            if ($ShowSizeParam) { # Use the passed parameter state
+                try {
+                    # Calculate size (respecting hidden flag)
+                    $folderSize = (Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force:$showHidden -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum -ErrorAction SilentlyContinue).Sum
+                    if ($null -eq $folderSize) { $folderSize = 0 } # Handle empty/inaccessible
+                    $formattedFolderSize = Format-Bytes $folderSize -Concise
+                    $folderSizePart = " $($LocalColorSettings['path'])$formattedFolderSize$localAnsiReset"
+                } catch {
+                    Write-Verbose "Could not calculate size for '$($item.FullName)': $($_.Exception.Message)"
+                    # $folderSizePart remains "" if calculation fails
+                }
+            }
 
+            # --- Print folder name + optional count + optional size ---
+            Write-Host "$indent$coloredPrefix$indexPart$namePart$folderCountPart$folderSizePart" # Added $folderSizePart
+
+            
             if (($currentDepth + 1) -le $maxDepth) {
                 $childIndentPrefix = if ($isLastItem) { "    " } else { "│   " }
                 $coloredChildIndentPrefix = "$($LocalColorSettings['line'])$childIndentPrefix$localAnsiReset"
@@ -382,18 +395,34 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
 
         # --- NEW: Calculate and Format Folder File Count for Top Level ---
         $folderCountPart = ""
-        if ($ShowFolderFileCount.IsPresent) {
-             try {
-                 $countParams = @{ LiteralPath = $item.FullName; File = $true; ErrorAction = 'Stop' }
-                 if ($All.IsPresent) { $countParams.Force = $true } # Respect top-level hidden flag
-                 $filesInFolderCount = (Get-ChildItem @countParams).Count
-                 $folderCountPart = " $($ColorSettings['path'])[$filesInFolderCount files]$AnsiReset"
-             } catch {
-                 Write-Verbose "Could not count files in '$($item.FullName)': $($_.Exception.Message)"
-             }
-        }
+    if ($ShowFolderFileCount.IsPresent) {
+        $countParams = @{ LiteralPath = $item.FullName; ErrorAction = 'SilentlyContinue' } # Match GCI error action
+        if ($All.IsPresent) { $countParams.Force = $true }
+
+        # Count files and directories directly within the current folder (Depth 1)
+        $filesCount = (Get-ChildItem @countParams -File).Count
+        $dirsCount = (Get-ChildItem @countParams -Directory).Count
+
+        # Format the output string
+        $folderCountPart = " $($ColorSettings['path'])[$($filesCount)/$($dirsCount) | F/D]$AnsiReset"
+    }
         # --- Print top-level folder name + optional count ---
-        Write-Host "$coloredPrefix$indexPart$namePart$folderCountPart"
+        $folderSizePart = ""
+        if ($ShowSize.IsPresent) { # Use the direct parameter state here
+            try {
+                # Calculate size (respecting hidden flag)
+                $folderSize = (Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force:$All.IsPresent -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum -ErrorAction SilentlyContinue).Sum
+                if ($null -eq $folderSize) { $folderSize = 0 } # Handle empty/inaccessible
+                $formattedFolderSize = Format-Bytes $folderSize -Concise
+                $folderSizePart = " $($ColorSettings['path'])$formattedFolderSize$AnsiReset" # Use main scope colors/reset
+            } catch {
+                 Write-Verbose "Could not calculate size for '$($item.FullName)': $($_.Exception.Message)"
+                 # $folderSizePart remains "" if calculation fails
+            }
+        }
+
+        # --- Print top-level folder name + optional count + optional size ---
+        Write-Host "$coloredPrefix$indexPart$namePart$folderCountPart$folderSizePart" # Added $folderSizePart
 
         if ($MaxDepth -ge 1) {
             $childIndentPrefix = if ($isLastItem) { "    " } else { "│   " }
