@@ -1,3 +1,43 @@
+function Get-DirectoryContents {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [Parameter(Mandatory)]
+        [PSCustomObject]$Configuration
+    )
+
+    # Get all items once for counting totals (using -Force like original counts)
+    $allItemsForCount = Get-ChildItem -Path $Path -Force -ErrorAction SilentlyContinue # Add EA for robustness
+    $totalFiles = 0
+    $totalFolders = 0
+    if ($allItemsForCount) { # Check if GCI returned anything
+         $totalFiles = ($allItemsForCount | Where-Object { -not $_.PSIsContainer }).Count
+         $totalFolders = ($allItemsForCount | Where-Object { $_.PSIsContainer }).Count
+    }
+
+    # Get items for display (without -Force, like original display)
+    $itemsForDisplayRaw = Get-ChildItem -Path $Path -ErrorAction SilentlyContinue # Add EA for robustness
+
+    # Build the display list according to config and original sort order
+    $itemsToDisplay = @()
+    if ($itemsForDisplayRaw) { # Check if GCI returned anything
+        if ($Configuration.display.directories -eq 1) { # Access nested property
+            $itemsToDisplay += $itemsForDisplayRaw | Where-Object { $_.PSIsContainer } | Sort-Object Name
+        }
+        if ($Configuration.display.files -eq 1) { # Access nested property
+            $itemsToDisplay += $itemsForDisplayRaw | Where-Object { -not $_.PSIsContainer } | Sort-Object Name
+        }
+    }
+
+    # Return results as an object
+    return [PSCustomObject]@{
+        ItemsToDisplay = $itemsToDisplay
+        TotalFiles     = $totalFiles
+        TotalFolders   = $totalFolders
+    }
+}
+
 function Get-CharWidth {
     param([char]$char)
     $codePoint = [int]$char
@@ -143,6 +183,123 @@ function Write-FormattedColumns {
     }
 }
 
+function Write-FormattedListDisplay {
+    [CmdletBinding()] # Good practice for advanced functions
+    param(
+        [Parameter(Mandatory)]
+        [System.Collections.IList]$ItemsToDisplay, # Use IList for better type handling of arrays/lists
+
+        [Parameter(Mandatory)]
+        [int]$TotalFiles,
+
+        [Parameter(Mandatory)]
+        [int]$TotalFolders,
+
+        [Parameter(Mandatory)]
+        [string]$TargetPath,
+
+        # Optional parameters for customization
+        [string]$BorderColor = "Blue",
+        [string]$IndexColor = "DarkYellow",
+        [string]$FolderColor = "Gray",
+        [string]$FileColor = "Cyan",
+        [bool]$ShowBorder = $true,
+        [int]$MaxWindowWidth = 120 # Max width to consider for layout
+    )
+
+    # --- Start of logic moved from asd.ps1 ---
+
+    if ($ItemsToDisplay -and $ItemsToDisplay.Count -gt 0) { # Check if list is not null and has items
+        $windowWidth = [Math]::Min([Console]::WindowWidth, $MaxWindowWidth)
+
+        # Get structured data and layout info using existing helper
+        $formatResult = Format-ItemList -Items $ItemsToDisplay -WindowWidth $windowWidth
+        # $structuredItems = $formatResult.StructuredItems # Not directly needed if Get-FormattedRows uses the result
+        $columnCount = $formatResult.ColumnCount
+        $totalWidthPerItem = $formatResult.TotalWidthPerItem # Width allocated per item
+
+        # Calculate total width needed *inside* the border
+        $maxContentWidth = $totalWidthPerItem * $columnCount
+
+        # --- Border handling ---
+        $horizontalBorder = ""
+        $verticalBorder = ""
+        $borderWidth = 0
+        if ($ShowBorder) {
+            # $borderPadding = 4 # Informational, not directly used in width calc
+            $borderWidth = $maxContentWidth + 2 # +2 for the spaces inside │...│
+            $horizontalBorder = "┌$('─' * $borderWidth)┐"
+            $verticalBorder = "│"
+        }
+        # --- End Border handling ---
+
+        # Get the structured rows for display using existing helper
+        $formattedRows = Get-FormattedRows @formatResult # Pass hashtable via splatting
+
+        # --- Display output ---
+        if ($ShowBorder) {
+            Write-Host $horizontalBorder -ForegroundColor $BorderColor
+        }
+
+        # Loop through rows of structured items
+        foreach ($row in $formattedRows) {
+            if ($ShowBorder) {
+                Write-Host $verticalBorder -NoNewline -ForegroundColor $BorderColor
+                Write-Host " " -NoNewline # Space after left border
+            }
+
+            # Process each item in the current row
+            # $currentLineContentLength = 0 # Not strictly needed calculation anymore
+            for ($i = 0; $i -lt $columnCount; $i++) {
+                if ($i -lt $row.Count) {
+                    $item = $row[$i]
+
+                    # Determine color for the name
+                    $nameColor = if ($item.IsDirectory) { $FolderColor } else { $FileColor }
+
+                    # Write Index (padded)
+                    $indexPadded = $item.IndexString.PadRight($item.MaxIndexLength)
+                    Write-Host $indexPadded -NoNewline -ForegroundColor $IndexColor
+
+                    # Write Space separator
+                    Write-Host " " -NoNewline
+
+                    # Write Name (padded to its allocated space)
+                    $nameVisualWidth = Get-VisualWidth $item.NameString
+                    $namePaddingCount = [Math]::Max(0, $item.MaxNameLength - $nameVisualWidth)
+                    $namePadded = $item.NameString + (' ' * $namePaddingCount)
+
+                    Write-Host $namePadded -NoNewline -ForegroundColor $nameColor
+
+                    # $currentLineContentLength += $totalWidthPerItem # Track length (if needed elsewhere)
+                } else {
+                    # If fewer items in this row than columns, add padding for empty columns
+                    Write-Host (' ' * $totalWidthPerItem) -NoNewline
+                    # $currentLineContentLength += $totalWidthPerItem
+                }
+            } # End column loop
+
+            if ($ShowBorder) {
+                Write-Host " " -NoNewline # Space before right border
+                Write-Host $verticalBorder -ForegroundColor $BorderColor
+            } else {
+                Write-Host # Newline if no border
+            }
+        } # End row loop
+
+        if ($ShowBorder) {
+            Write-Host "└$('─' * $borderWidth)┘" -ForegroundColor $BorderColor
+        }
+
+        # Call footer function (already in this module)
+        Write-DisplayFooter -TotalFiles $TotalFiles -TotalFolders $TotalFolders -Path $TargetPath
+    }
+    else {
+        # If no items, just display the footer
+        Write-DisplayFooter -TotalFiles $TotalFiles -TotalFolders $TotalFolders -Path $TargetPath
+    }
+}
+
 function Write-DisplayFooter {
     param(
         [int]$TotalFiles,
@@ -156,3 +313,4 @@ function Write-DisplayFooter {
     # $separator = "─" * ([Math]::Min([Console]::WindowWidth, 120) - 1)
     # Write-Host $separator -ForegroundColor DarkGray
 }
+Export-ModuleMember -Function Get-CharWidth, Get-VisualWidth, Format-ItemList, Get-FormattedRows, Write-DisplayFooter, Write-FormattedListDisplay, Get-DirectoryContents

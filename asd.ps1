@@ -9,47 +9,9 @@ param(
 
 Import-Module "$PSScriptRoot\Lib\visual_utils\StorageDisplay.psm1"
 Import-Module "$PSScriptRoot\Lib\visual_utils\DisplayHelper.psm1"
+Import-Module "$PSScriptRoot\Lib\ConfigHelper.psm1" 
 
 # Function to retrieve and prepare directory contents for display
-function Get-DirectoryContents {
-    param(
-        [Parameter(Mandatory)]
-        [string]$Path,
-
-        [Parameter(Mandatory)]
-        [PSCustomObject]$Configuration
-    )
-
-    # Get all items once for counting totals (using -Force like original counts)
-    $allItemsForCount = Get-ChildItem -Path $Path -Force -ErrorAction SilentlyContinue # Add EA for robustness
-    $totalFiles = 0
-    $totalFolders = 0
-    if ($allItemsForCount) { # Check if GCI returned anything
-         $totalFiles = ($allItemsForCount | Where-Object { -not $_.PSIsContainer }).Count
-         $totalFolders = ($allItemsForCount | Where-Object { $_.PSIsContainer }).Count
-    }
-
-    # Get items for display (without -Force, like original display)
-    $itemsForDisplayRaw = Get-ChildItem -Path $Path -ErrorAction SilentlyContinue # Add EA for robustness
-
-    # Build the display list according to config and original sort order
-    $itemsToDisplay = @()
-    if ($itemsForDisplayRaw) { # Check if GCI returned anything
-        if ($Configuration.display.directories -eq 1) { # Access nested property
-            $itemsToDisplay += $itemsForDisplayRaw | Where-Object { $_.PSIsContainer } | Sort-Object Name
-        }
-        if ($Configuration.display.files -eq 1) { # Access nested property
-            $itemsToDisplay += $itemsForDisplayRaw | Where-Object { -not $_.PSIsContainer } | Sort-Object Name
-        }
-    }
-
-    # Return results as an object
-    return [PSCustomObject]@{
-        ItemsToDisplay = $itemsToDisplay
-        TotalFiles     = $totalFiles
-        TotalFolders   = $totalFolders
-    }
-}
 
 # Initialize global variables
 if (-not $global:ASDPrevDir) { 
@@ -57,86 +19,40 @@ if (-not $global:ASDPrevDir) {
 }
 $global:PoeLastListedPaths = $global:PoeLastListedPaths ?? @()
 
-# --- Config Management ---
-$configPath = Join-Path $PSScriptRoot ".config\settings.json"
-$configDir = Split-Path $configPath -Parent
-
-# Ensure config directory exists
-if (-not (Test-Path $configDir)) {
-    New-Item -ItemType Directory -Path $configDir -Force | Out-Null
-}
-
 # Load or initialize config
 $defaultConfig = [PSCustomObject]@{
-    display = [PSCustomObject]@{ # Use nested structure
+    display = [PSCustomObject]@{
         files       = 1
         directories = 1
-    }
-}
-$config = $defaultConfig 
-if (Test-Path $configPath) {
-    try {
-        $loadedConfig = Get-Content $configPath -Raw | ConvertFrom-Json -ErrorAction Stop
-
-        $isValid = $true
-        if ($null -eq $loadedConfig -or $null -eq $loadedConfig.display) {
-            $isValid = $false
-        } elseif ($null -eq $loadedConfig.display.files -or $null -eq $loadedConfig.display.directories) {
-             # Check if the sub-properties exist (allow 0 as a valid value)
-             $isValid = $false
+        showBorder  = $true # Default for showing border
+        colors      = [PSCustomObject]@{ # Default colors
+            border = "Blue"
+            index  = "DarkYellow"
+            folder = "Gray"          
+            file   = "Cyan"          
         }
-
-        if ($isValid) {
-             $config = $loadedConfig # Use loaded config if valid
-             # Ensure display object exists if loaded config was partial
-             if ($null -eq $config.display) { $config.display = $defaultConfig.display }
-             if ($null -eq $config.display.files) { $config.display.files = $defaultConfig.display.files }
-             if ($null -eq $config.display.directories) { $config.display.directories = $defaultConfig.display.directories }
-
-        } else {
-            Write-Host "Config file '$configPath' is missing required 'display' properties or structure. Using defaults for display settings." -ForegroundColor Yellow
-            # If partially valid, merge defaults carefully
-            if ($null -ne $loadedConfig) {
-                $config = $loadedConfig
-                $config.display = $defaultConfig.display #
-            } else {
-                 $config = $defaultConfig 
-            }
-        }
-
-    } catch {
-        Write-Host "Invalid JSON in config file '$configPath'. Resetting to defaults. Error: $($_.Exception.Message)" -ForegroundColor Red
-        $config = $defaultConfig
     }
 }
+# --- Config Management ---
+# Get the effective configuration, considering defaults, saved file, and command-line params
+$configResult = Get-ASDConfiguration -ScriptRoot $PSScriptRoot `
+                                      -DefaultConfig $defaultConfig `
+                                      -DisplayFilesParam $DisplayFiles `
+                                      -DisplayDirsParam $DisplayDirectories
 
-# Update config
-$needsSave = $false
-if ($DisplayFiles -in 0,1) {
-    if ($config.display.files -ne $DisplayFiles) {
-        $config.display.files = $DisplayFiles
-        $needsSave = $true
-   }
-} else {
-   $DisplayFiles = $config.display.files
-}
-if ($DisplayDirectories -in 0,1) {
-    if ($config.display.directories -ne $DisplayDirectories) {
-        $config.display.directories = $DisplayDirectories
-        $needsSave = $true
-     }
-} else {
-    $DisplayDirectories = $config.display.directories
-}
-if ($needsSave) {
-    try {
-        $config | ConvertTo-Json -Depth 3 | Out-File $configPath -Force -Encoding UTF8 -ErrorAction Stop
-    } catch {
-         Write-Warning "Failed to save updated configuration to '$configPath': $($_.Exception.Message)"
-    }
+# Extract the final config object to use
+$config = $configResult.EffectiveConfig
+
+# Save the configuration ONLY if command-line parameters caused a change
+if ($configResult.NeedsSave) {
+    Save-ASDConfiguration -ScriptRoot $PSScriptRoot -Configuration $config
 }
 
-# Navigation Handling
+# Ensure script variables reflect the FINAL config values (important if -df/-dd weren't used)
+$DisplayFiles = $config.display.files
+$DisplayDirectories = $config.display.directories
+
+# --- Navigation Handling ---
 $targetPath = $null
 
 # Handle '-' (go back)
@@ -229,8 +145,6 @@ if (-not $targetPath) {
 # --- Get Directory Contents ---
 # Call the local function to get items and totals
 $directoryData = Get-DirectoryContents -Path $targetPath -Configuration $config
-
-# Extract results
 $itemsToDisplay = $directoryData.ItemsToDisplay
 $totalFiles = $directoryData.TotalFiles
 $totalFolders = $directoryData.TotalFolders
@@ -253,97 +167,13 @@ $global:PoeLastListedPaths = $itemsToDisplay | ForEach-Object {
     }
 }
 
-# --- Display Section ---
-$ASDBorderColor = "Blue"
-$ASDIndexColor = "DarkYellow" # Color for "[1]" part
-$ASDFolderColor = "Gray"      # Color for folder names
-$ASDFileColor = "Cyan"      # Color for file names
-
-$ASDShowBorder = $true
-
-if ($itemsToDisplay.Count -gt 0) {
-    $windowWidth = [Math]::Min([Console]::WindowWidth, 120)
-
-    # Get structured data and layout info
-    $formatResult = Format-ItemList -Items $itemsToDisplay -WindowWidth $windowWidth
-    $structuredItems = $formatResult.StructuredItems
-    $columnCount = $formatResult.ColumnCount
-    $totalWidthPerItem = $formatResult.TotalWidthPerItem # Width allocated per item
-
-    # Calculate total width needed *inside* the border
-    $maxContentWidth = $totalWidthPerItem * $columnCount
-
-    # --- Border handling (keep as is, uses maxContentWidth now) ---
-    if ($ASDShowBorder) {
-        $borderPadding = 4  # 2 characters per side for " │ " ..." │"
-        $borderWidth = $maxContentWidth + 2 # +2 for the spaces inside │...│
-        $horizontalBorder = "┌$('─' * $borderWidth)┐"
-        $verticalBorder = "│"
-    }
-    # --- End Border handling ---
-
-    # Get the structured rows for display
-    $formattedRows = Get-FormattedRows @formatResult # Pass hashtable via splatting
-
-    # --- Display output ---
-    if ($ASDShowBorder) {
-        Write-Host $horizontalBorder -ForegroundColor $ASDBorderColor
-    }
-
-    # Loop through rows of structured items
-    foreach ($row in $formattedRows) {
-        if ($ASDShowBorder) {
-            Write-Host $verticalBorder -NoNewline -ForegroundColor $ASDBorderColor
-            Write-Host " " -NoNewline # Space after left border
-        }
-
-        # Process each item in the current row
-        $currentLineContentLength = 0
-        for ($i = 0; $i -lt $columnCount; $i++) {
-            if ($i -lt $row.Count) {
-                $item = $row[$i]
-
-                # Determine color for the name
-                $nameColor = if ($item.IsDirectory) { $ASDFolderColor } else { $ASDFileColor }
-
-                # Write Index (padded)
-                $indexPadded = $item.IndexString.PadRight($item.MaxIndexLength)
-                Write-Host $indexPadded -NoNewline -ForegroundColor $ASDIndexColor
-
-                # Write Space separator
-                Write-Host " " -NoNewline
-
-                # Write Name (padded to its allocated space)
-                # Calculate current visual width of the name string
-                $nameVisualWidth = Get-VisualWidth $item.NameString
-                # Calculate padding spaces needed based on visual width vs allocated character space
-                $namePaddingCount = [Math]::Max(0, $item.MaxNameLength - $nameVisualWidth)
-                $namePadded = $item.NameString + (' ' * $namePaddingCount)
-
-                Write-Host $namePadded -NoNewline -ForegroundColor $nameColor
-
-                # Track the length used by this item column
-                $currentLineContentLength += $totalWidthPerItem
-            } else {
-                 # If fewer items in this row than columns, add padding for empty columns
-                 Write-Host (' ' * $totalWidthPerItem) -NoNewline
-                 $currentLineContentLength += $totalWidthPerItem
-            }
-        }
-
-        if ($ASDShowBorder) {
-            Write-Host " " -NoNewline # Space before right border
-            Write-Host $verticalBorder -ForegroundColor $ASDBorderColor
-        } else {
-             Write-Host # Newline if no border
-        }
-    } # End foreach row
-
-    if ($ASDShowBorder) {
-        Write-Host "└$('─' * $borderWidth)┘" -ForegroundColor $ASDBorderColor
-    }
-    Write-DisplayFooter -TotalFiles $totalFiles -TotalFolders $totalFolders -Path $targetPath
-}
-else {
-    Write-DisplayFooter -TotalFiles $totalFiles -TotalFolders $totalFolders -Path $targetPath
-}
+# Call the dedicated display function from the imported module
+Write-FormattedListDisplay -ItemsToDisplay $itemsToDisplay `
+                           -TotalFiles $totalFiles `
+                           -TotalFolders $totalFolders `
+                           -TargetPath $targetPath `
+                           -BorderColor $config.display.colors.border `
+                           -IndexColor $config.display.colors.index `
+                           -FolderColor $config.display.colors.folder `
+                           -FileColor $config.display.colors.file `
+                           -ShowBorder $config.display.showBorder
