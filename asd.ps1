@@ -90,7 +90,6 @@ if (Test-Path $configPath) {
              $config = $loadedConfig # Use loaded config if valid
              # Ensure display object exists if loaded config was partial
              if ($null -eq $config.display) { $config.display = $defaultConfig.display }
-             # Ensure sub-properties exist, merge from default if needed
              if ($null -eq $config.display.files) { $config.display.files = $defaultConfig.display.files }
              if ($null -eq $config.display.directories) { $config.display.directories = $defaultConfig.display.directories }
 
@@ -256,27 +255,95 @@ $global:PoeLastListedPaths = $itemsToDisplay | ForEach-Object {
 
 # --- Display Section ---
 $ASDBorderColor = "Blue"
-$ASDContentColor = "DarkYellow"
+$ASDIndexColor = "DarkYellow" # Color for "[1]" part
+$ASDFolderColor = "Gray"      # Color for folder names
+$ASDFileColor = "Cyan"      # Color for file names
+
+$ASDShowBorder = $true
 
 if ($itemsToDisplay.Count -gt 0) {
     $windowWidth = [Math]::Min([Console]::WindowWidth, 120)
-    $formatResult = Format-ItemList -Items $itemsToDisplay -WindowWidth $windowWidth
-    $maxLineLength = $formatResult.TotalWidth * $formatResult.ColumnCount
-    $lines = Write-FormattedColumns @formatResult -PassThru
 
-    # Top border
-    Write-Host "┌$('─' * ($maxLineLength + 2))┐" -ForegroundColor $ASDBorderColor
-    
-    # Content lines with unified border handling
-    foreach ($line in $lines) {
-        Write-Host "│ " -ForegroundColor $ASDBorderColor -NoNewline
-        Write-Host $line.PadRight($maxLineLength) -ForegroundColor $ASDContentColor -NoNewline
-        Write-Host " │" -ForegroundColor $ASDBorderColor
+    # Get structured data and layout info
+    $formatResult = Format-ItemList -Items $itemsToDisplay -WindowWidth $windowWidth
+    $structuredItems = $formatResult.StructuredItems
+    $columnCount = $formatResult.ColumnCount
+    $totalWidthPerItem = $formatResult.TotalWidthPerItem # Width allocated per item
+
+    # Calculate total width needed *inside* the border
+    $maxContentWidth = $totalWidthPerItem * $columnCount
+
+    # --- Border handling (keep as is, uses maxContentWidth now) ---
+    if ($ASDShowBorder) {
+        $borderPadding = 4  # 2 characters per side for " │ " ..." │"
+        $borderWidth = $maxContentWidth + 2 # +2 for the spaces inside │...│
+        $horizontalBorder = "┌$('─' * $borderWidth)┐"
+        $verticalBorder = "│"
     }
-    
-    # Bottom border
-    Write-Host "└$('─' * ($maxLineLength + 2))┘" -ForegroundColor $ASDBorderColor
+    # --- End Border handling ---
+
+    # Get the structured rows for display
+    $formattedRows = Get-FormattedRows @formatResult # Pass hashtable via splatting
+
+    # --- Display output ---
+    if ($ASDShowBorder) {
+        Write-Host $horizontalBorder -ForegroundColor $ASDBorderColor
+    }
+
+    # Loop through rows of structured items
+    foreach ($row in $formattedRows) {
+        if ($ASDShowBorder) {
+            Write-Host $verticalBorder -NoNewline -ForegroundColor $ASDBorderColor
+            Write-Host " " -NoNewline # Space after left border
+        }
+
+        # Process each item in the current row
+        $currentLineContentLength = 0
+        for ($i = 0; $i -lt $columnCount; $i++) {
+            if ($i -lt $row.Count) {
+                $item = $row[$i]
+
+                # Determine color for the name
+                $nameColor = if ($item.IsDirectory) { $ASDFolderColor } else { $ASDFileColor }
+
+                # Write Index (padded)
+                $indexPadded = $item.IndexString.PadRight($item.MaxIndexLength)
+                Write-Host $indexPadded -NoNewline -ForegroundColor $ASDIndexColor
+
+                # Write Space separator
+                Write-Host " " -NoNewline
+
+                # Write Name (padded to its allocated space)
+                # Calculate current visual width of the name string
+                $nameVisualWidth = Get-VisualWidth $item.NameString
+                # Calculate padding spaces needed based on visual width vs allocated character space
+                $namePaddingCount = [Math]::Max(0, $item.MaxNameLength - $nameVisualWidth)
+                $namePadded = $item.NameString + (' ' * $namePaddingCount)
+
+                Write-Host $namePadded -NoNewline -ForegroundColor $nameColor
+
+                # Track the length used by this item column
+                $currentLineContentLength += $totalWidthPerItem
+            } else {
+                 # If fewer items in this row than columns, add padding for empty columns
+                 Write-Host (' ' * $totalWidthPerItem) -NoNewline
+                 $currentLineContentLength += $totalWidthPerItem
+            }
+        }
+
+        if ($ASDShowBorder) {
+            Write-Host " " -NoNewline # Space before right border
+            Write-Host $verticalBorder -ForegroundColor $ASDBorderColor
+        } else {
+             Write-Host # Newline if no border
+        }
+    } # End foreach row
+
+    if ($ASDShowBorder) {
+        Write-Host "└$('─' * $borderWidth)┘" -ForegroundColor $ASDBorderColor
+    }
     Write-DisplayFooter -TotalFiles $totalFiles -TotalFolders $totalFolders -Path $targetPath
-}else{
-Write-DisplayFooter -TotalFiles $totalFiles -TotalFolders $totalFolders -Path $targetPath
+}
+else {
+    Write-DisplayFooter -TotalFiles $totalFiles -TotalFolders $totalFolders -Path $targetPath
 }
