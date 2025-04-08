@@ -18,29 +18,31 @@ $global:PoeLastListedPaths = $global:PoeLastListedPaths ?? @()
 
 # --- Config Management ---
 $configPath = Join-Path $PSScriptRoot ".config\settings.json"
+$configDir = Split-Path $configPath -Parent
 
 # Ensure config directory exists
-if (-not (Test-Path (Split-Path $configPath -Parent))) {
-    New-Item -ItemType Directory -Path (Split-Path $configPath -Parent) -Force | Out-Null
+if (-not (Test-Path $configDir)) {
+    New-Item -ItemType Directory -Path $configDir -Force | Out-Null
 }
 
 # Load or initialize config
-try {
-    $config = if (Test-Path $configPath) {
-        Get-Content $configPath -Raw | ConvertFrom-Json
-    } else {
-        [PSCustomObject]@{
-            DisplayFiles = 1
-            DisplayDirectories = 1
-        }
-    }
-} catch {
-    Write-Host "Invalid config, resetting to defaults" -ForegroundColor Red
-    $config = [PSCustomObject]@{
-        DisplayFiles = 1
-        DisplayDirectories = 1
-    }
+$defaultConfig = [PSCustomObject]@{
+    DisplayFiles = 1
+    DisplayDirectories = 1
 }
+$config = $defaultConfig 
+if (Test-Path $configPath) {
+    try {
+        $config = Get-Content $configPath -Raw | ConvertFrom-Json -ErrorAction Stop 
+        if ($null -eq $config.DisplayFiles -or $null -eq $config.DisplayDirectories) {
+            Write-Host "Config file '$configPath' is missing required properties. Resetting to defaults." -ForegroundColor Yellow
+            $config = $defaultConfig
+        }
+    } catch {
+        Write-Host "Invalid config file '$configPath'. Resetting to defaults. Error: $($_.Exception.Message)" -ForegroundColor Red
+        $config = $defaultConfig 
+    }
+} 
 
 # Update config
 $needsSave = $false
@@ -133,32 +135,37 @@ if (-not $targetPath) {
 }
 
 # --- Folder Listing Logic ---
-$showFiles = $config.DisplayFiles -eq 1
-$showFolders = $config.DisplayDirectories -eq 1
+$allItemsForCount = Get-ChildItem -Path $targetPath -Force 
+$totalFiles = ($allItemsForCount | Where-Object { -not $_.PSIsContainer }).Count
+$totalFolders = ($allItemsForCount | Where-Object { $_.PSIsContainer }).Count
 
-$folders = if ($showFolders) { Get-ChildItem -Path $targetPath -Directory | Sort-Object Name } else { @() }
-$files = if ($showFiles) { Get-ChildItem -Path $targetPath -File | Sort-Object Name } else { @() }
-$itemsToDisplay = @($folders) + @($files)
+# Get items for display (without -Force, like original display)
+$itemsForDisplay = Get-ChildItem -Path $targetPath 
 
-# Calculate totals
-$totalFiles = (Get-ChildItem -Path $targetPath -File -Force).Count
-$totalFolders = (Get-ChildItem -Path $targetPath -Directory -Force).Count
+# Build the display list according to config and original sort order
+$itemsToDisplay = @()
+if ($config.DisplayDirectories -eq 1) {
+    $itemsToDisplay += $itemsForDisplay | Where-Object { $_.PSIsContainer } | Sort-Object Name
+}
+if ($config.DisplayFiles -eq 1) {
+    $itemsToDisplay += $itemsForDisplay | Where-Object { -not $_.PSIsContainer } | Sort-Object Name
+}
 
 Write-Host $targetPath -ForegroundColor DarkGray
 Write-Host ""
 
 # Update global cache
-$global:PoeLastListedPaths = @()
-for ($i = 0; $i -lt $itemsToDisplay.Count; $i++) {
-    $item = $itemsToDisplay[$i]
-    $global:PoeLastListedPaths += [PSCustomObject]@{
-        Index          = $i + 1
-        Path           = $item.FullName
-        CustomName     = $item.Name
-        VariableInfo   = @{
-            Name = $item.Name
-            Type = if ($item.PSIsContainer) { "FolderName" } else { "FileName" }
-        } | ConvertTo-Json -Compress  
+$indexCounter = 0 
+$global:PoeLastListedPaths = $itemsToDisplay | ForEach-Object {
+    $indexCounter++ # Increment index for each item
+    [PSCustomObject]@{
+        Index        = $indexCounter
+        Path         = $_.FullName
+        CustomName   = $_.Name
+        VariableInfo = @{
+            Name = $_.Name
+            Type = if ($_.PSIsContainer) { "FolderName" } else { "FileName" }
+        } | ConvertTo-Json -Compress
     }
 }
 
