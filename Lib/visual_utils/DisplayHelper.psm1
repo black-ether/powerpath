@@ -68,9 +68,11 @@ function Write-FormattedColumns {
         [Parameter(Mandatory)]
         [array]$FormattedItems,
         [int]$ColumnCount,
-        [int]$TotalWidth
+        [int]$TotalWidth,
+        [switch]$PassThru
     )
     $itemsPerColumn = [Math]::Ceiling($FormattedItems.Count / $ColumnCount)
+    $outputLines = @()
     
     for ($row = 0; $row -lt $itemsPerColumn; $row++) {
         $line = ""
@@ -80,7 +82,15 @@ function Write-FormattedColumns {
                 $line += $FormattedItems[$index].PadRight($TotalWidth)
             }
         }
-        Write-Host $line -ForegroundColor DarkYellow
+        if ($PassThru) {
+            $outputLines += $line
+        } else {
+            Write-Host $line
+        }
+    }
+    
+    if ($PassThru) {
+        return $outputLines
     }
 }
 
@@ -94,6 +104,6 @@ function Write-DisplayFooter {
     Write-Host "$TotalFiles Files, $TotalFolders Folders     " -NoNewline -ForegroundColor DarkGray
     Write-StorageInfo -Path $Path  # Assuming this is in StorageDisplay.psm1
     Write-Host ""
-    $separator = "─" * ([Math]::Min([Console]::WindowWidth, 120) - 1)
-    Write-Host $separator -ForegroundColor DarkGray
+    # $separator = "─" * ([Math]::Min([Console]::WindowWidth, 120) - 1)
+    # Write-Host $separator -ForegroundColor DarkGray
 }

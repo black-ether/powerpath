@@ -10,6 +10,47 @@ param(
 Import-Module "$PSScriptRoot\Lib\visual_utils\StorageDisplay.psm1"
 Import-Module "$PSScriptRoot\Lib\visual_utils\DisplayHelper.psm1"
 
+# Function to retrieve and prepare directory contents for display
+function Get-DirectoryContents {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [Parameter(Mandatory)]
+        [PSCustomObject]$Configuration
+    )
+
+    # Get all items once for counting totals (using -Force like original counts)
+    $allItemsForCount = Get-ChildItem -Path $Path -Force -ErrorAction SilentlyContinue # Add EA for robustness
+    $totalFiles = 0
+    $totalFolders = 0
+    if ($allItemsForCount) { # Check if GCI returned anything
+         $totalFiles = ($allItemsForCount | Where-Object { -not $_.PSIsContainer }).Count
+         $totalFolders = ($allItemsForCount | Where-Object { $_.PSIsContainer }).Count
+    }
+
+    # Get items for display (without -Force, like original display)
+    $itemsForDisplayRaw = Get-ChildItem -Path $Path -ErrorAction SilentlyContinue # Add EA for robustness
+
+    # Build the display list according to config and original sort order
+    $itemsToDisplay = @()
+    if ($itemsForDisplayRaw) { # Check if GCI returned anything
+        if ($Configuration.DisplayDirectories -eq 1) {
+            $itemsToDisplay += $itemsForDisplayRaw | Where-Object { $_.PSIsContainer } | Sort-Object Name
+        }
+        if ($Configuration.DisplayFiles -eq 1) {
+            $itemsToDisplay += $itemsForDisplayRaw | Where-Object { -not $_.PSIsContainer } | Sort-Object Name
+        }
+    }
+
+    # Return results as an object
+    return [PSCustomObject]@{
+        ItemsToDisplay = $itemsToDisplay
+        TotalFiles     = $totalFiles
+        TotalFolders   = $totalFolders
+    }
+}
+
 # Initialize global variables
 if (-not $global:ASDPrevDir) { 
     $global:ASDPrevDir = @() 
@@ -134,22 +175,14 @@ if (-not $targetPath) {
     $targetPath = $PWD.Path
 }
 
-# --- Folder Listing Logic ---
-$allItemsForCount = Get-ChildItem -Path $targetPath -Force 
-$totalFiles = ($allItemsForCount | Where-Object { -not $_.PSIsContainer }).Count
-$totalFolders = ($allItemsForCount | Where-Object { $_.PSIsContainer }).Count
+# --- Get Directory Contents ---
+# Call the local function to get items and totals
+$directoryData = Get-DirectoryContents -Path $targetPath -Configuration $config
 
-# Get items for display (without -Force, like original display)
-$itemsForDisplay = Get-ChildItem -Path $targetPath 
-
-# Build the display list according to config and original sort order
-$itemsToDisplay = @()
-if ($config.DisplayDirectories -eq 1) {
-    $itemsToDisplay += $itemsForDisplay | Where-Object { $_.PSIsContainer } | Sort-Object Name
-}
-if ($config.DisplayFiles -eq 1) {
-    $itemsToDisplay += $itemsForDisplay | Where-Object { -not $_.PSIsContainer } | Sort-Object Name
-}
+# Extract results
+$itemsToDisplay = $directoryData.ItemsToDisplay
+$totalFiles = $directoryData.TotalFiles
+$totalFolders = $directoryData.TotalFolders
 
 Write-Host $targetPath -ForegroundColor DarkGray
 Write-Host ""
@@ -170,11 +203,28 @@ $global:PoeLastListedPaths = $itemsToDisplay | ForEach-Object {
 }
 
 # --- Display Section ---
+$ASDBorderColor = "Blue"
+$ASDContentColor = "DarkYellow"
+
 if ($itemsToDisplay.Count -gt 0) {
     $windowWidth = [Math]::Min([Console]::WindowWidth, 120)
     $formatResult = Format-ItemList -Items $itemsToDisplay -WindowWidth $windowWidth
-    Write-FormattedColumns @formatResult
+    $maxLineLength = $formatResult.TotalWidth * $formatResult.ColumnCount
+    $lines = Write-FormattedColumns @formatResult -PassThru
+
+    # Top border
+    Write-Host "┌$('─' * ($maxLineLength + 2))┐" -ForegroundColor $ASDBorderColor
+    
+    # Content lines with unified border handling
+    foreach ($line in $lines) {
+        Write-Host "│ " -ForegroundColor $ASDBorderColor -NoNewline
+        Write-Host $line.PadRight($maxLineLength) -ForegroundColor $ASDContentColor -NoNewline
+        Write-Host " │" -ForegroundColor $ASDBorderColor
+    }
+    
+    # Bottom border
+    Write-Host "└$('─' * ($maxLineLength + 2))┘" -ForegroundColor $ASDBorderColor
     Write-DisplayFooter -TotalFiles $totalFiles -TotalFolders $totalFolders -Path $targetPath
-} else {
-    Write-Host "No items to display." -ForegroundColor DarkGray
+}else{
+Write-DisplayFooter -TotalFiles $totalFiles -TotalFolders $totalFolders -Path $targetPath
 }
