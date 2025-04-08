@@ -7,6 +7,9 @@ function Get-FolderSizeCOM {
         [ValidateScript({Test-Path -LiteralPath $_ -PathType Container})]
         [string]$LiteralPath
     )
+    if (-not (Test-Path -LiteralPath $Path -PathType Container -ErrorAction SilentlyContinue)) {
+        return
+    }
     $fso = $null
     try {
         $fso = New-Object -ComObject Scripting.FileSystemObject
