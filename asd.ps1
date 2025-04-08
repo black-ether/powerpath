@@ -35,10 +35,10 @@ function Get-DirectoryContents {
     # Build the display list according to config and original sort order
     $itemsToDisplay = @()
     if ($itemsForDisplayRaw) { # Check if GCI returned anything
-        if ($Configuration.DisplayDirectories -eq 1) {
+        if ($Configuration.display.directories -eq 1) { # Access nested property
             $itemsToDisplay += $itemsForDisplayRaw | Where-Object { $_.PSIsContainer } | Sort-Object Name
         }
-        if ($Configuration.DisplayFiles -eq 1) {
+        if ($Configuration.display.files -eq 1) { # Access nested property
             $itemsToDisplay += $itemsForDisplayRaw | Where-Object { -not $_.PSIsContainer } | Sort-Object Name
         }
     }
@@ -68,35 +68,73 @@ if (-not (Test-Path $configDir)) {
 
 # Load or initialize config
 $defaultConfig = [PSCustomObject]@{
-    DisplayFiles = 1
-    DisplayDirectories = 1
+    display = [PSCustomObject]@{ # Use nested structure
+        files       = 1
+        directories = 1
+    }
 }
 $config = $defaultConfig 
 if (Test-Path $configPath) {
     try {
-        $config = Get-Content $configPath -Raw | ConvertFrom-Json -ErrorAction Stop 
-        if ($null -eq $config.DisplayFiles -or $null -eq $config.DisplayDirectories) {
-            Write-Host "Config file '$configPath' is missing required properties. Resetting to defaults." -ForegroundColor Yellow
-            $config = $defaultConfig
+        $loadedConfig = Get-Content $configPath -Raw | ConvertFrom-Json -ErrorAction Stop
+
+        $isValid = $true
+        if ($null -eq $loadedConfig -or $null -eq $loadedConfig.display) {
+            $isValid = $false
+        } elseif ($null -eq $loadedConfig.display.files -or $null -eq $loadedConfig.display.directories) {
+             # Check if the sub-properties exist (allow 0 as a valid value)
+             $isValid = $false
         }
+
+        if ($isValid) {
+             $config = $loadedConfig # Use loaded config if valid
+             # Ensure display object exists if loaded config was partial
+             if ($null -eq $config.display) { $config.display = $defaultConfig.display }
+             # Ensure sub-properties exist, merge from default if needed
+             if ($null -eq $config.display.files) { $config.display.files = $defaultConfig.display.files }
+             if ($null -eq $config.display.directories) { $config.display.directories = $defaultConfig.display.directories }
+
+        } else {
+            Write-Host "Config file '$configPath' is missing required 'display' properties or structure. Using defaults for display settings." -ForegroundColor Yellow
+            # If partially valid, merge defaults carefully
+            if ($null -ne $loadedConfig) {
+                $config = $loadedConfig
+                $config.display = $defaultConfig.display #
+            } else {
+                 $config = $defaultConfig 
+            }
+        }
+
     } catch {
-        Write-Host "Invalid config file '$configPath'. Resetting to defaults. Error: $($_.Exception.Message)" -ForegroundColor Red
-        $config = $defaultConfig 
+        Write-Host "Invalid JSON in config file '$configPath'. Resetting to defaults. Error: $($_.Exception.Message)" -ForegroundColor Red
+        $config = $defaultConfig
     }
-} 
+}
 
 # Update config
 $needsSave = $false
 if ($DisplayFiles -in 0,1) {
-    $config.DisplayFiles = $DisplayFiles
-    $needsSave = $true
+    if ($config.display.files -ne $DisplayFiles) {
+        $config.display.files = $DisplayFiles
+        $needsSave = $true
+   }
+} else {
+   $DisplayFiles = $config.display.files
 }
 if ($DisplayDirectories -in 0,1) {
-    $config.DisplayDirectories = $DisplayDirectories
-    $needsSave = $true
+    if ($config.display.directories -ne $DisplayDirectories) {
+        $config.display.directories = $DisplayDirectories
+        $needsSave = $true
+     }
+} else {
+    $DisplayDirectories = $config.display.directories
 }
 if ($needsSave) {
-    $config | ConvertTo-Json | Out-File $configPath -Force
+    try {
+        $config | ConvertTo-Json -Depth 3 | Out-File $configPath -Force -Encoding UTF8 -ErrorAction Stop
+    } catch {
+         Write-Warning "Failed to save updated configuration to '$configPath': $($_.Exception.Message)"
+    }
 }
 
 # Navigation Handling
@@ -136,16 +174,30 @@ if ($Target -match '^\d+$') {
         exit 1
     }
 
-    $currentBeforeChange = $PWD.Path
+    # Check if the path is a file or directory
+    $mappingItem = $null
     try {
-        Set-Location -LiteralPath $mapping.Path -ErrorAction Stop
-        $targetPath = $PWD.Path
+        $mappingItem = Get-Item -LiteralPath $mapping.Path -ErrorAction Stop
     } catch {
-        Write-Error "Failed to navigate to path: $($mapping.Path)"
+        Write-Error "Path not found or inaccessible: $($mapping.Path)"
         exit 1
     }
-    if ($PWD.Path -ne $currentBeforeChange) {
-        $global:ASDPrevDir = @($global:ASDPrevDir) + $currentBeforeChange | Select-Object -Last 4
+
+    if ($mappingItem.PSIsContainer) {  # It's a directory
+        $currentBeforeChange = $PWD.Path
+        try {
+            Set-Location -LiteralPath $mapping.Path -ErrorAction Stop
+            $targetPath = $PWD.Path
+        } catch {
+            Write-Error "Failed to navigate to path: $($mapping.Path)"
+            exit 1
+        }
+        if ($PWD.Path -ne $currentBeforeChange) {
+            $global:ASDPrevDir = @($global:ASDPrevDir) + $currentBeforeChange | Select-Object -Last 4
+        }
+    } else {  # It's a file
+        Start-Process -FilePath $mapping.Path
+        exit 0
     }
 }
 
