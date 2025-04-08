@@ -100,6 +100,7 @@ if ($Target -match '^\d+$') {
     # Add to stack *before* re-running (avoids recursion)
     if ($PWD.Path -ne $currentBeforeChange) {
         $global:ASDPrevDir += $currentBeforeChange
+        $global:ASDPrevDir = $global:ASDPrevDir | Select-Object -Last 4
     }
     & $PSCommandPath
     exit
@@ -117,6 +118,7 @@ try {
     Set-Location -LiteralPath $targetPath
     if ($PWD.Path -ne $currentBeforeChange) {
         $global:ASDPrevDir += $currentBeforeChange
+        $global:ASDPrevDir = $global:ASDPrevDir | Select-Object -Last 4
     }
 } catch {
     Write-Host "Error: Path not found or invalid - $Target" -ForegroundColor Red
@@ -133,6 +135,10 @@ $showFolders = $config.DisplayDirectories -eq 1
 $folders = if ($showFolders) { Get-ChildItem -Path $targetPath -Directory | Sort-Object Name } else { @() }
 $files = if ($showFiles) { Get-ChildItem -Path $targetPath -File | Sort-Object Name } else { @() }
 $itemsToDisplay = @($folders) + @($files)
+# Calculate actual total files and folders (including hidden)
+$totalFiles = (Get-ChildItem -Path $targetPath -File -Force).Count
+$totalFolders = (Get-ChildItem -Path $targetPath -Directory -Force).Count
+
 
 $global:PoeLastListedPaths = @()
 for ($i = 0; $i -lt $itemsToDisplay.Count; $i++) {
@@ -148,6 +154,28 @@ for ($i = 0; $i -lt $itemsToDisplay.Count; $i++) {
     }
 }
 
+function Get-VisualWidth {
+    param (
+        [string]$str
+    )
+    $width = 0
+    foreach ($char in $str.ToCharArray()) {
+        $codePoint = [int][char]$char
+        # Check for wide characters (CJK, Hangul, etc.)
+        if (
+            ($codePoint -ge 0x4E00 -and $codePoint -le 0x9FFF) -or  # CJK Unified Ideographs
+            ($codePoint -ge 0xAC00 -and $codePoint -le 0xD7AF) -or  # Hangul Syllables
+            ($codePoint -ge 0xF900 -and $codePoint -le 0xFAFF) -or  # CJK Compatibility Ideographs
+            ($codePoint -ge 0xFF00 -and $codePoint -le 0xFFEF)      # Fullwidth Forms
+        ) {
+            $width += 2  # Wide character takes 2 units
+        } else {
+            $width += 1  # Narrow character takes 1 unit
+        }
+    }
+    return $width
+}
+
 # Display header
 Write-Host $targetPath -ForegroundColor DarkGray
 Write-Host ""
@@ -155,9 +183,8 @@ Write-Host ""
 # Calculate formatting parameters
 if ($itemsToDisplay.Count -gt 0) {
     $maxIndexLength = "[$($itemsToDisplay.Count)]".Length
-    $maxNameLength = ($itemsToDisplay.Name | Measure-Object -Maximum -Property Length).Maximum
-    $maxNameLength = [Math]::Max($maxNameLength, 5) 
-    $totalWidth = $maxIndexLength + $maxNameLength + 3
+    $maxNameLength = 18
+    $totalWidth = $maxIndexLength + 1 + $maxNameLength
 
     # Calculate column count
     $windowWidth = [Math]::Min([Console]::WindowWidth, 120)
@@ -168,7 +195,62 @@ if ($itemsToDisplay.Count -gt 0) {
     for ($i = 0; $i -lt $itemsToDisplay.Count; $i++) {
         $index = $i + 1
         $indexStr = "[$index]".PadRight($maxIndexLength)
-        $formattedFolders += "$indexStr $($itemsToDisplay[$i].Name)"
+        # Truncate name based on visual width and language detection
+        $name = $itemsToDisplay[$i].Name
+
+        # Detect if the name contains wide characters (non-English)
+        $hasWideChars = $false
+        foreach ($char in $name.ToCharArray()) {
+            $codePoint = [int][char]$char
+            if (
+                ($codePoint -ge 0x4E00 -and $codePoint -le 0x9FFF) -or
+                ($codePoint -ge 0xAC00 -and $codePoint -le 0xD7AF) -or
+                ($codePoint -ge 0xF900 -and $codePoint -le 0xFAFF) -or
+                ($codePoint -ge 0xFF00 -and $codePoint -le 0xFFEF)
+            ) {
+                $hasWideChars = $true
+                break
+            }
+        }
+
+        # Set max visual width based on language
+        if ($hasWideChars) {
+            $maxVisualWidth = 14  # Shorter for non-English (e.g., 7 wide chars + "...")
+        } else {
+            $maxVisualWidth = 17  # Longer for English
+        }
+
+        $ellipsisWidth = 3  # "..." takes 3 narrow units
+        $visualWidth = Get-VisualWidth -str $name
+
+        if ($visualWidth -gt $maxVisualWidth) {
+            $remainingWidth = $maxVisualWidth - $ellipsisWidth
+            $truncated = ""
+            $currentWidth = 0
+            foreach ($char in $name.ToCharArray()) {
+                $charCode = [int][char]$char
+                $charWidth = if (
+                    ($charCode -ge 0x4E00 -and $charCode -le 0x9FFF) -or
+                    ($charCode -ge 0xAC00 -and $charCode -le 0xD7AF) -or
+                    ($charCode -ge 0xF900 -and $charCode -le 0xFAFF) -or
+                    ($charCode -ge 0xFF00 -and $charCode -le 0xFFEF)
+                ) { 2 } else { 1 }
+                
+                if ($currentWidth + $charWidth -le $remainingWidth) {
+                    $truncated += $char
+                    $currentWidth += $charWidth
+                } else {
+                    break
+                }
+            }
+            $truncated += "..."
+            $truncatedName = $truncated
+        } else {
+            $truncatedName = $name
+        }
+
+        # Add formatted entry to the array
+        $formattedFolders += "$indexStr $truncatedName"
     }
 
     # Manual column display
@@ -188,7 +270,8 @@ if ($itemsToDisplay.Count -gt 0) {
 }
 
 Write-Host "" 
-Write-Host "$($files.Count) Files, $($folders.Count) Folders     " -NoNewline -ForegroundColor DarkGray
+Write-Host "$totalFiles Files, $totalFolders Folders     " -NoNewline -ForegroundColor DarkGray
 Write-StorageInfo -Path $PWD.Path
+Write-Host ""
 $separator = "─" * ([Math]::Min([Console]::WindowWidth, 120) - 1)
 Write-Host $separator -ForegroundColor DarkGray
