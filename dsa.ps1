@@ -232,7 +232,7 @@ function Invoke-TreeRecursion {
     $excludedDirs = $ExcludeFolder
     $localAnsiReset = "$([char]0x1b)[0m"
 
-    $gciParams = @{ LiteralPath = $BasePath; ErrorAction = 'SilentlyContinue' }
+    $gciParams = @{ LiteralPath = $currentPath; ErrorAction = 'SilentlyContinue' }
     if ($showHidden) { $gciParams.Force = $true }
 
     $items = @(Get-ChildItem @gciParams | Where-Object {
