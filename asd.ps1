@@ -5,7 +5,7 @@ param(
     [int]$DisplayFiles = -1,
     [Alias("dd")]
     [int]$DisplayDirectories = -1,
-    [Parameter(HelpMessage = "Sort items by: name, dm (date modified), dc (date created), s (size), t (type).")]
+    [Parameter(HelpMessage = "Sort items by: name, dm (date modified), dc (date created), s (size), t (file type).")]
     [ValidateSet('name', 'dm', 'dc', 's', 't')] # Added validation
     [string]$Sort = "name"
 )
@@ -147,7 +147,7 @@ if (-not $targetPath) {
 
 # --- Get Directory Contents ---
 # Call the local function to get items and totals
-$directoryData = Get-DirectoryContents -Path $targetPath -Configuration $config -SortBy $Sort
+$directoryData = Get-DirectoryContents -LiteralPath $targetPath -Configuration $config -SortBy $Sort
 $itemsToDisplay = @($directoryData.ItemsToDisplay)
 $totalFiles = $directoryData.TotalFiles
 $totalFolders = $directoryData.TotalFolders

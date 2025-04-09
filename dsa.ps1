@@ -260,7 +260,7 @@ function Invoke-TreeRecursion {
             $DisplayedFoldersRef.Value++
             $namePart = "$($LocalColorSettings['folderS'])$($item.Name)$localAnsiReset"
 
-            # --- NEW: Calculate and Format Folder File Count ---
+            # --- Calculate and Format Folder File Count ---
             $folderCountPart = ""
             if ($ShowFolderFileCountParam) {
                 $countParams = @{ LiteralPath = $item.FullName; ErrorAction = 'SilentlyContinue' } # Match GCI error action
@@ -318,7 +318,8 @@ function Invoke-TreeRecursion {
                 $namePart = "$($LocalColorSettings['file'])$($item.Name)$localAnsiReset"
                 $sizePart = ""; if ($ShowSizeParam) {
                     $formattedSize = Format-Bytes $item.Length -Concise
-                    $sizePart = " $($LocalColorSettings['path'])$formattedSize$localAnsiReset"
+                    $sizeColor = if ($item.Length -ge 1GB) { "$([char]0x1b)[1;90m" } else { $LocalColorSettings['path'] }
+                    $sizePart = " $sizeColor$formattedSize$localAnsiReset"
                 }
                 Write-Host "$indent$coloredPrefix$indexPart$namePart$sizePart" # Print file
             }
@@ -456,7 +457,8 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
             $namePart = "$($ColorSettings['file'])$($item.Name)$AnsiReset"
             $sizePart = ""; if ($ShowSize.IsPresent) {
                  $formattedSize = Format-Bytes $item.Length -Concise
-                 $sizePart = " $($ColorSettings['path'])$formattedSize$AnsiReset"
+                 $sizeColor = if ($item.Length -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['path'] }
+                 $sizePart = " $sizeColor$formattedSize$AnsiReset"
             }
             Write-Host "$coloredPrefix$indexPart$namePart$sizePart" # Print top-level file
         }

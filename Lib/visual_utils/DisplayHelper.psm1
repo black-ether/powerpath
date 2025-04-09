@@ -1,7 +1,26 @@
+function Get-FolderSizeBytes {
+    param (
+        [Parameter(Mandatory = $false)]
+        [ValidateScript({Test-Path -LiteralPath $_ -PathType Container})]
+        [string]$LiteralPath
+    )
+
+    $robocopyOutput = robocopy $LiteralPath NULL /L /NJH /BYTES /S /NC /NFL /NDL /MT:12
+
+    $bytesLine = $robocopyOutput | Where-Object { $_ -match "Bytes\s*:" }
+
+    if ($bytesLine -match "Bytes\s*:\s*(\d+)") {
+        return [long]$matches[1]
+    } else {
+        throw "Robocopy could not determine folder size."
+    }
+}
+
 function Get-DirectoryContents {
     param(
         [Parameter(Mandatory)]
-        [string]$Path,
+        [ValidateScript({Test-Path -LiteralPath $_ -PathType Container})]
+        [string]$LiteralPath,
 
         [Parameter(Mandatory)]
         [PSCustomObject]$Configuration,
@@ -13,7 +32,7 @@ function Get-DirectoryContents {
     )
 
     # Get all items once for counting totals (using -Force like original counts)
-    $allItemsForCount = Get-ChildItem -Path $Path -Force -ErrorAction SilentlyContinue # Add EA for robustness
+    $allItemsForCount = Get-ChildItem -Path $LiteralPath -Force -ErrorAction SilentlyContinue # Add EA for robustness
     $totalFiles = 0
     $totalFolders = 0
     if ($allItemsForCount) { # Check if GCI returned anything
@@ -22,7 +41,7 @@ function Get-DirectoryContents {
     }
 
     # Get items for display (without -Force, like original display)
-    $itemsForDisplayRaw = Get-ChildItem -Path $Path -ErrorAction SilentlyContinue
+    $itemsForDisplayRaw = Get-ChildItem -Path $LiteralPath -ErrorAction SilentlyContinue
 
     # Build the display list according to config and original sort order
     $itemsToDisplay = @()
@@ -33,28 +52,26 @@ function Get-DirectoryContents {
             try {
                 $fso = New-Object -ComObject Scripting.FileSystemObject
                 # Define the calculated property for size sort
-                $sortParams.Property = @{ Expression = {
-                    if ($_.PSIsContainer) {
-                        # Folder size calculation
-                        try {
-                            # Check if path still exists before querying COM object
-                            if (Test-Path -LiteralPath $_.FullName -PathType Container) {
-                                $folder = $fso.GetFolder($_.FullName)
-                                return $folder.Size
-                            } else {
-                                Write-Warning "Folder disappeared before size calculation: '$($_.FullName)'"
-                                return -1 # Treat disappeared folders as size -1
+                $sortParams.Property = @{
+                    Expression = {
+                        if ($_.PSIsContainer) {
+                            try {
+                                if (Test-Path -LiteralPath $_.FullName -PathType Container) {
+                                    return Get-FolderSizeBytes -LiteralPath $_.FullName
+                                } else {
+                                    Write-Warning "Folder disappeared before size calculation: '$($_.FullName)'"
+                                    return -1
+                                }
+                            } catch {
+                                Write-Warning "Could not calculate size for folder '$($_.FullName)': $($_.Exception.Message)"
+                                return -1
                             }
-                        } catch {
-                            # Log specific error (e.g., access denied)
-                            Write-Warning "Could not calculate size for folder '$($_.FullName)': $($_.Exception.Message)"
-                            return -1 # Treat inaccessible folders as size -1
+                        } else {
+                            return $_.Length
                         }
-                    } else {
-                        # File size
-                        return $_.Length
                     }
-                }}
+                }
+                
                 $sortParams.Descending = $true # Sort largest first for size
             } catch {
                 Write-Error "Failed to create Scripting.FileSystemObject. Cannot sort by size. $($_.Exception.Message)"

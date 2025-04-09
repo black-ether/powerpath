@@ -24,6 +24,24 @@ function Get-FolderSizeCOM {
     }
 }
 
+function Get-FolderSizeBytes {
+    param (
+        [Parameter(Mandatory = $false)]
+        [ValidateScript({Test-Path -LiteralPath $_ -PathType Container})]
+        [string]$LiteralPath
+    )
+
+    $robocopyOutput = robocopy $LiteralPath NULL /L /NJH /BYTES /S /NC /NFL /NDL /MT:12
+
+    $bytesLine = $robocopyOutput | Where-Object { $_ -match "Bytes\s*:" }
+
+    if ($bytesLine -match "Bytes\s*:\s*(\d+)") {
+        return [long]$matches[1]
+    } else {
+        throw "Robocopy could not determine folder size."
+    }
+}
+
 function Format-Bytes {
     param([long]$Bytes)
     if ($Bytes -lt 1KB) { "{0:N0} B" -f $Bytes }
@@ -81,7 +99,7 @@ function Write-StorageInfo {
             }
             # --- Folder ---
             elseif ($resolvedItem -is [System.IO.DirectoryInfo]) {
-                $folderSizeBytes = Get-FolderSizeCOM -LiteralPath $resolvedPath
+                $folderSizeBytes = Get-FolderSizeBytes -LiteralPath $resolvedPath
                 if ($null -eq $folderSizeBytes) { return } # Warning already shown by helper
 
                 $containingDrive = Get-PSDrive -Name $resolvedItem.PSDrive.Name -PSProvider FileSystem -ErrorAction SilentlyContinue
