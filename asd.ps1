@@ -4,7 +4,10 @@ param(
     [Alias("df")]
     [int]$DisplayFiles = -1,
     [Alias("dd")]
-    [int]$DisplayDirectories = -1
+    [int]$DisplayDirectories = -1,
+    [Parameter(HelpMessage = "Sort items by: name, dm (date modified), dc (date created), s (size), t (type).")]
+    [ValidateSet('name', 'dm', 'dc', 's', 't')] # Added validation
+    [string]$Sort = "name"
 )
 
 Import-Module "$PSScriptRoot\Lib\visual_utils\StorageDisplay.psm1"
@@ -108,7 +111,7 @@ if ($Target -match '^\d+$') {
             exit 1
         }
         if ($PWD.Path -ne $currentBeforeChange) {
-            $global:ASDPrevDir = @($global:ASDPrevDir) + $currentBeforeChange | Select-Object -Last 4
+            $global:ASDPrevDir = (@($global:ASDPrevDir | ForEach-Object { $_.ToString() }) + $currentBeforeChange) | Select-Object -Last 4
         }
     } else {  # It's a file
         Start-Process -FilePath $mapping.Path
@@ -128,7 +131,7 @@ if (-not $targetPath) {
         $currentBeforeChange = $PWD.Path
         Set-Location -LiteralPath $targetPath
         if ($PWD.Path -ne $currentBeforeChange) {
-            $global:ASDPrevDir = @($global:ASDPrevDir) + $currentBeforeChange | Select-Object -Last 4
+            $global:ASDPrevDir = (@($global:ASDPrevDir | ForEach-Object { $_.ToString() }) + $currentBeforeChange) | Select-Object -Last 4
         }
     } catch {
         Write-Host "Error: Path not found or invalid - $Target" -ForegroundColor Red
@@ -144,8 +147,8 @@ if (-not $targetPath) {
 
 # --- Get Directory Contents ---
 # Call the local function to get items and totals
-$directoryData = Get-DirectoryContents -Path $targetPath -Configuration $config
-$itemsToDisplay = $directoryData.ItemsToDisplay
+$directoryData = Get-DirectoryContents -Path $targetPath -Configuration $config -SortBy $Sort
+$itemsToDisplay = @($directoryData.ItemsToDisplay)
 $totalFiles = $directoryData.TotalFiles
 $totalFolders = $directoryData.TotalFolders
 
