@@ -4,7 +4,12 @@ function Get-DirectoryContents {
         [string]$Path,
 
         [Parameter(Mandatory)]
-        [PSCustomObject]$Configuration
+        [PSCustomObject]$Configuration,
+
+        [Parameter()]
+        [ValidateSet('name', 'dm', 'dc', 's', 't')]
+        [string]$SortBy = "name"
+
     )
 
     # Get all items once for counting totals (using -Force like original counts)
@@ -17,17 +22,87 @@ function Get-DirectoryContents {
     }
 
     # Get items for display (without -Force, like original display)
-    $itemsForDisplayRaw = Get-ChildItem -Path $Path -ErrorAction SilentlyContinue # Add EA for robustness
+    $itemsForDisplayRaw = Get-ChildItem -Path $Path -ErrorAction SilentlyContinue
 
     # Build the display list according to config and original sort order
     $itemsToDisplay = @()
     if ($itemsForDisplayRaw) { # Check if GCI returned anything
-        if ($Configuration.display.directories -eq 1) { # Access nested property
-            $itemsToDisplay += $itemsForDisplayRaw | Where-Object { $_.PSIsContainer } | Sort-Object Name
+        $sortParams = @{ Property = "Name"; Descending = $false } # Default sort parameters
+        $fso = $null
+        if ($SortBy -eq 's') {
+            try {
+                $fso = New-Object -ComObject Scripting.FileSystemObject
+                # Define the calculated property for size sort
+                $sortParams.Property = @{ Expression = {
+                    if ($_.PSIsContainer) {
+                        # Folder size calculation
+                        try {
+                            # Check if path still exists before querying COM object
+                            if (Test-Path -LiteralPath $_.FullName -PathType Container) {
+                                $folder = $fso.GetFolder($_.FullName)
+                                return $folder.Size
+                            } else {
+                                Write-Warning "Folder disappeared before size calculation: '$($_.FullName)'"
+                                return -1 # Treat disappeared folders as size -1
+                            }
+                        } catch {
+                            # Log specific error (e.g., access denied)
+                            Write-Warning "Could not calculate size for folder '$($_.FullName)': $($_.Exception.Message)"
+                            return -1 # Treat inaccessible folders as size -1
+                        }
+                    } else {
+                        # File size
+                        return $_.Length
+                    }
+                }}
+                $sortParams.Descending = $true # Sort largest first for size
+            } catch {
+                Write-Error "Failed to create Scripting.FileSystemObject. Cannot sort by size. $($_.Exception.Message)"
+                # Revert to default name sort if COM object fails
+                $SortBy = 'name' # Fallback to name sort
+                $sortParams.Property = "Name"
+                $sortParams.Descending = $false
+            }
+        } elseif ($SortBy -eq 'dm') {
+            $sortParams.Property = "LastWriteTime"
+            # $sortParams.Descending = $true # Uncomment if you prefer newest first
+        } elseif ($SortBy -eq 'dc') {
+            $sortParams.Property = "CreationTime"
+            # $sortParams.Descending = $true # Uncomment if you prefer newest first
+        } elseif ($SortBy -eq 't') {
+            # 't' (type) uses default 'name' sort within existing type groups
+            $sortParams.Property = "Extension", "Name"
         }
-        if ($Configuration.display.files -eq 1) { # Access nested property
-            $itemsToDisplay += $itemsForDisplayRaw | Where-Object { -not $_.PSIsContainer } | Sort-Object Name
+        # Else: 'name' sort is already set as the default
+
+        # --- Apply sorting ---
+        # Get directories and sort them
+        $sortedDirectories = @()
+        if ($Configuration.display.directories -eq 1) {
+             $sortedDirectories = $itemsForDisplayRaw | Where-Object { $_.PSIsContainer } | Sort-Object @sortParams
         }
+
+        # Get files and sort them
+        $sortedFiles = @()
+        if ($Configuration.display.files -eq 1) {
+             $sortedFiles = $itemsForDisplayRaw | Where-Object { -not $_.PSIsContainer } | Sort-Object @sortParams
+        }
+
+        # Combine sorted lists
+        $itemsToDisplay = @($sortedDirectories) + @($sortedFiles)
+         # --- END OF REVISED SORTING ---
+    }
+
+    # Clean up COM object if it was created
+    if ($null -ne $fso) {
+        try {
+            [System.Runtime.InteropServices.Marshal]::ReleaseComObject($fso) | Out-Null
+        } catch {
+            Write-Warning "Error releasing COM object: $($_.Exception.Message)"
+        }
+        Remove-Variable fso -ErrorAction SilentlyContinue
+        [System.GC]::Collect()
+        [System.GC]::WaitForPendingFinalizers()
     }
 
     # Return results as an object
