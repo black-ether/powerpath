@@ -6,12 +6,12 @@ param(
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'List')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Help')]
     [Parameter(Mandatory = $false, Position = 0, ParameterSetName = 'Default')]
-    [ValidateSet('Add', 'Open', 'List', 'Remove', 'Rename', 'Help', 'ls', IgnoreCase = $true)]
+    [ValidateSet('Add', 'List', 'Remove', 'Rename', 'Help', 'ls', IgnoreCase = $true)]
     [string]$Command,
 
-    [Parameter(Mandatory = $false, ParameterSetName = 'Add')]
+    [Parameter(Mandatory = $false, Position = 1, ParameterSetName = 'Add')]
     [Alias('p')]
-    [string]$Path = (Get-Location).Path,
+    [string]$Path = $PWD.Path,
 
     [Parameter(Mandatory = $false, ParameterSetName = 'Add')]
     [Alias('g')]
@@ -23,12 +23,12 @@ param(
 
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Rename')]
-    [Parameter(Mandatory = $false, Position = 1, ParameterSetName = 'Open')] 
-    [string]$Index,
+    [int]$Index,
 
     [Parameter(Mandatory = $true, Position = 2, ParameterSetName = 'Rename')]
     [string]$NewName
 )
+
 if ($Command -eq 'ls') {
     $Command = 'List'
 }
@@ -311,6 +311,16 @@ function Get-FolderSize {
         return $null
     }
 }
+function Format-FileSize {
+    param (
+        [long]$Size
+    )
+    if ($Size -ge 1TB) { "{0:N2} TB" -f ($Size / 1TB) }
+    elseif ($Size -ge 1GB) { "{0:N2} GB" -f ($Size / 1GB) }
+    elseif ($Size -ge 1MB) { "{0:N2} MB" -f ($Size / 1MB) }
+    elseif ($Size -ge 1KB) { "{0:N0} KB" -f ($Size / 1KB) }
+    else { "{0:N0} B" -f $Size }
+}
 if ($Command -in 'add', 'add2', 'remove', 'rename', 'help') {
     if (-not (Test-Path $storageDir)) {
         try { New-Item -Path $storageDir -ItemType Directory -Force -ErrorAction Stop | Out-Null }
@@ -354,16 +364,10 @@ function Update-MasterList {
 
 switch ($Command.ToLower()) {
     'add' {
-        # Determine the path to add
-        if ($PSBoundParameters.ContainsKey('Path')) {
-            $resolvedPath = $Path
-        } else {
-            $resolvedPath = $PWD.Path
-        }
         try {
-            $resolvedPath = (Resolve-Path -Path $resolvedPath -ErrorAction Stop).ProviderPath
-            if (-not (Test-Path $resolvedPath -PathType Container)) {
-                Write-Error "'$resolvedPath' is not a valid directory."; break
+            $resolvedPath = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
+            if (-not (Test-Path -LiteralPath $resolvedPath)) {
+                Write-Error "'$resolvedPath' does not exist or is not accessible."; break
             }
         } catch { 
             Write-Error "Failed to resolve '$resolvedPath'"
@@ -371,9 +375,9 @@ switch ($Command.ToLower()) {
         }
 
         $varName = Split-Path -Path $resolvedPath -Leaf
-        $envVarExists = $null -ne [Environment]::GetEnvironmentVariable($varName)
-        $psVarExists = Get-Variable -Name $varName -Scope Global -ErrorAction SilentlyContinue
-
+        $varNameSanitized = $varName -replace '[^\w]', '_'
+        $envVarExists = $null -ne [Environment]::GetEnvironmentVariable($varNameSanitized)
+        $psVarExists = Get-Variable -Name $varNameSanitized -Scope Global -ErrorAction SilentlyContinue
         if ($envVarExists -or $psVarExists) {
             Write-Warning "The name '$varName' conflicts with an existing environment or PowerShell variable. This may cause unexpected behavior."
         }
@@ -462,77 +466,43 @@ switch ($Command.ToLower()) {
         }
     
         Write-Host ""
-        Write-Host "Paths in $(if ($Group) { "group '$Group'" } else { 'default list' }) (Use 'poe [Index]' to navigate):"
-        Write-Host "--------------------------------------------------" # Optional separator
+        $separator = "=" * ([Math]::Min([Console]::WindowWidth, 120) - 1)
+        Write-Host $separator -ForegroundColor DarkGray
  
         $mappings | ForEach-Object {
             $varNameDisplay = $_.VariableInfo.Name
-            $sizeStr = Get-FolderSize -Path $_.Path
-            if (-not $sizeStr) {
-                $sizeStr = "N/A"  # Fallback if there's an error
-            }
-            Write-Host ("`e[96m{0,3}`e[0m  | {1,-12} | {2,-14} | {3}" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
-        }
-        Write-Host "--------------------------------------------------" 
-    }
-    'open' {
-        if ($Index) {
-            # Resolve variable names (e.g., $mRod)
-            if ($Index.StartsWith('$')) {
-                $varName = $Index.Substring(1)  # Remove the $ prefix
-                $resolvedPath = Get-Variable -Name $varName -ValueOnly -ErrorAction SilentlyContinue
-                if (-not $resolvedPath) {
-                    Write-Error "Variable '$varName' does not exist."
-                    return
-                }
-                $targetPath = $resolvedPath
-            } else {
-                # Try to parse as an index number
-                if ([int]::TryParse($Index, [ref]$null)) {
-                    $mapping = $global:PoeLastListedPaths | Where-Object { $_.Index -eq [int]$Index } | Select-Object -First 1
-                    if ($mapping) {
-                        $targetPath = $mapping.Path
-                    } else {
-                        Write-Error "No path found with index $Index. Use 'poe list' to see available paths."
-                        return
-                    }
-                } else {
-                    # Treat as a direct path (e.g., "C:\path\to\folder")
-                    $targetPath = $Index
-                }
-            }
+            $filePath = $_.Path
+            $item = Get-Item -Path $filePath -ErrorAction SilentlyContinue
 
-            if ($targetPath) {
-                if (Test-Path $targetPath -PathType Container) {
-                    Start-Process "explorer.exe" -ArgumentList $targetPath
+            if ($item) {
+                if ($item.PSIsContainer) {
+                    # Folder: Use existing COM-based folder size calculation
+                    $folderSize = Get-FolderSize -Path $filePath
+                    $sizeStr = if ($folderSize) { $folderSize } else { "N/A" }
                 } else {
-                    Write-Error "Path does not exist: $targetPath"
+                    # File: Use .Length property and format
+                    $sizeStr = Format-FileSize -Size $item.Length
                 }
-            }
-        } else {
-            # Default to current directory
-            $currentPath = (Get-Location).Path
-            if (Test-Path $currentPath -PathType Container) {
-                Start-Process "explorer.exe" -ArgumentList $currentPath
             } else {
-                Write-Error "Current path does not exist: $currentPath"
+                $sizeStr = "N/A"
             }
+            Write-Host ("`e[36m{0,3} `e[0m| `e[1;33m{1,-12} `e[96m| {2,-14} | {3}" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
         }
-        break
+        Write-Host $separator -ForegroundColor DarkGray
     }
     'remove' {
         if ($Index -le 0) { Write-Error "Invalid index"; break }
         
         # Determine the target file
         if (-not $global:PoeLastListedPaths -or -not $global:PoeLastListedSourceFile) {
-            Write-Error "No recent list found. Run 'poe list' first to populate paths."
+            Write-Error "No recent list found. Run 'poe list' first."
             return
         }
 
         $targetDataFile = $global:PoeLastListedSourceFile
         $mappings = [System.Collections.Generic.List[object]]@($global:PoeLastListedPaths) 
 
-        if ($Index -gt $mappings.Count) { Write-Error "Index out of range"; break }
+        if ($Index -gt $mappings.Count) { Write-Error "Index out of range"; List contains $($mappings.Count) items. break }
         
         $mappingToRemove = $mappings | Where-Object { $_.Index -eq $Index } | Select-Object -First 1
         
@@ -543,7 +513,8 @@ switch ($Command.ToLower()) {
             if ([string]::IsNullOrWhiteSpace($varName)) {
                 $varName = Split-Path -Path $mappingToRemove.Path -Leaf
             }
-            Remove-Variable -Name $varName -Scope Global -ErrorAction SilentlyContinue
+            $varNameSanitized = $varName -replace '[^\w]', '_'
+            Remove-Variable -Name $varNameSanitized -Scope Global -ErrorAction SilentlyContinue
             
             # Reindex the remaining entries
             $reindexedMappings = [System.Collections.Generic.List[object]]::new()
