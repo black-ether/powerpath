@@ -40,7 +40,7 @@ $loaderScriptPath = Join-Path $storageDir "poe_loader.ps1"
 
 function Test-IsValidVariableName {
     param([string]$Name)
-    return (![string]::IsNullOrEmpty($Name)) -and ($Name -match '^[a-zA-Z_][a-zA-Z0-9_]*$')
+    return (![string]::IsNullOrEmpty($Name)) -and ($Name -match '^[a-zA-Z_][a-zA-Z0-9_-]*$')
 }
 
 function Get-PoeVariableInfo {
@@ -370,7 +370,7 @@ switch ($Command.ToLower()) {
                 Write-Error "'$resolvedPath' does not exist or is not accessible."; break
             }
         } catch { 
-            Write-Error "Failed to resolve '$resolvedPath'"
+            Write-Error "Failed to resolve '$Path'"
             break 
         }
 
@@ -466,17 +466,18 @@ switch ($Command.ToLower()) {
         }
     
         Write-Host ""
-        $separator = "=" * ([Math]::Min([Console]::WindowWidth, 120) - 1)
-        Write-Host $separator -ForegroundColor DarkGray
- 
         $mappings | ForEach-Object {
             $varNameDisplay = $_.VariableInfo.Name
+            if (-not (Test-IsValidVariableName -Name $varNameDisplay)) {
+                $parentFolderName = Split-Path (Split-Path $_.Path -Parent) -Leaf
+                $varNameDisplay = $parentFolderName
+            }
             $filePath = $_.Path
-            $item = Get-Item -Path $filePath -ErrorAction SilentlyContinue
+            $item = Get-Item -LiteralPath $filePath -ErrorAction SilentlyContinue
 
             if ($item) {
                 if ($item.PSIsContainer) {
-                    # Folder: Use existing COM-based folder size calculation
+                    # Folder: Use COM-based folder size calculation
                     $folderSize = Get-FolderSize -Path $filePath
                     $sizeStr = if ($folderSize) { $folderSize } else { "N/A" }
                 } else {
@@ -486,9 +487,8 @@ switch ($Command.ToLower()) {
             } else {
                 $sizeStr = "N/A"
             }
-            Write-Host ("`e[36m{0,3} `e[0m| `e[1;33m{1,-12} `e[96m| {2,-14} | {3}" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
+            Write-Host ("`e[1;41m{0,3}  `e[0m`e[1;7;33m {1,-12}`e[0m`e[46;90m  {2,-14}`e[0m`e[2;46;96m{3}`e[0m" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
         }
-        Write-Host $separator -ForegroundColor DarkGray
     }
     'remove' {
         if ($Index -le 0) { Write-Error "Invalid index"; break }
@@ -562,7 +562,7 @@ switch ($Command.ToLower()) {
 
         # Determine the target file
         if (-not $global:PoeLastListedPaths -or -not $global:PoeLastListedSourceFile) {
-            Write-Error "No recent list found. Run 'poe list' first to populate paths."
+            Write-Error "No recent list found. Run 'poe list' first."
             return
         }
 
@@ -641,5 +641,10 @@ switch ($Command.ToLower()) {
     'help' {
         Write-Host "Help information to be added."
     }
-    Default { Write-Error "Invalid command" }
+    Default {
+        # Short help info for default behavior
+        Write-Host "Usage: poe [command] <flag>"
+        Write-Host "Available commands: Add, List, Remove, Rename, Help"
+        Write-Host "Type 'poe help' for detailed help."
+    }
 }
