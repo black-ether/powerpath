@@ -6,7 +6,7 @@ param(
     [Alias("dd")]
     [int]$DisplayDirectories = -1,
     [Parameter(HelpMessage = "Sort items by: name, dm (date modified), dc (date created), s (size), t (file type).")]
-    [ValidateSet('name', 'dm', 'dc', 's', 't')] # Added validation
+    [ValidateSet('name', 'dm', 'dc', 's', 't')]
     [string]$Sort = "name"
 )
 
@@ -21,6 +21,10 @@ if (-not $global:ASDPrevDir) {
     $global:ASDPrevDir = @() 
 }
 $global:PoeLastListedPaths = $global:PoeLastListedPaths ?? @()
+
+if (-not $global:PSBoundParameters.ContainsKey('LastListSource')) {
+    $global:LastListSource = $null # Or 'none', ''
+}
 
 # Load or initialize config
 $defaultConfig = [PSCustomObject]@{
@@ -80,15 +84,17 @@ if ($Target -eq '-') {
 # Handle index-based navigation
 if ($Target -match '^\d+$') {
     $IndexParam = [int]$Target
+    $mapping = $null # Initialize mapping variable
 
-    if (-not $global:PoeLastListedPaths.Count) {
-        Write-Error "No session index cache. Run 'asd' first."
+    if ($null -eq $global:LastListedPaths -or $global:LastListedPaths.Count -eq 0) {
+        Write-Error "No items listed in the current session. Run 'asd' or 'poe ls' first."
         exit 1
     }
 
-    $mapping = $global:PoeLastListedPaths | Where-Object Index -eq $IndexParam | Select-Object -First 1
+    $mapping = $global:LastListedPaths | Where-Object Index -eq $IndexParam | Select-Object -First 1
     if (-not $mapping) {
-        Write-Error "Index '$IndexParam' not found."
+        Write-Error "Index '$IndexParam' not found in the last listed items (Source: $($global:LastListSource))."
+
         exit 1
     }
 
@@ -117,6 +123,7 @@ if ($Target -match '^\d+$') {
         Start-Process -FilePath $mapping.Path
         exit 0
     }
+    
 }
 
 # Handle direct paths
@@ -146,37 +153,41 @@ if (-not $targetPath) {
 }
 
 # --- Get Directory Contents ---
-# Call the local function to get items and totals
-$directoryData = Get-DirectoryContents -LiteralPath $targetPath -Configuration $config -SortBy $Sort
-$itemsToDisplay = @($directoryData.ItemsToDisplay)
-$totalFiles = $directoryData.TotalFiles
-$totalFolders = $directoryData.TotalFolders
+if ($targetPath) {
+    # ... (Get-DirectoryContents call remains the same) ...
+    $directoryData = Get-DirectoryContents -LiteralPath $targetPath -Configuration $config -SortBy $Sort
+    $itemsToDisplay = @($directoryData.ItemsToDisplay)
+    $totalFiles = $directoryData.TotalFiles
+    $totalFolders = $directoryData.TotalFolders
 
-Write-Host $targetPath -ForegroundColor DarkGray
-Write-Host ""
+    Write-Host $targetPath -ForegroundColor DarkGray
+    Write-Host ""
 
-# Update global cache
-$indexCounter = 0 
-$global:PoeLastListedPaths = $itemsToDisplay | ForEach-Object {
-    $indexCounter++ # Increment index for each item
-    [PSCustomObject]@{
-        Index        = $indexCounter
-        Path         = $_.FullName
-        CustomName   = $_.Name
-        VariableInfo = @{
-            Name = $_.Name
-            Type = if ($_.PSIsContainer) { "FolderName" } else { "FileName" }
-        } | ConvertTo-Json -Compress
+    # Update the SINGLE global cache and set the SOURCE <--- MODIFIED SECTION
+    $indexCounter = 0
+    $global:LastListedPaths = $itemsToDisplay | ForEach-Object {
+        $indexCounter++
+        [PSCustomObject]@{
+            Index        = $indexCounter
+            Path         = $_.FullName
+            CustomName   = $_.Name
+            VariableInfo = @{
+                Name = $_.Name
+                Type = if ($_.PSIsContainer) { "FolderName" } else { "FileName" }
+            } | ConvertTo-Json -Compress
+        }
     }
-}
+    # Set the source indicator
+    $global:LastListSource = 'asd'
 
-# Call the dedicated display function from the imported module
-Write-FormattedListDisplay -ItemsToDisplay $itemsToDisplay `
-                           -TotalFiles $totalFiles `
-                           -TotalFolders $totalFolders `
-                           -TargetPath $targetPath `
-                           -BorderColor $config.display.colors.border `
-                           -IndexColor $config.display.colors.index `
-                           -FolderColor $config.display.colors.folder `
-                           -FileColor $config.display.colors.file `
-                           -ShowBorder $config.display.showBorder
+    # Call the dedicated display function from the imported module
+    Write-FormattedListDisplay -ItemsToDisplay $itemsToDisplay `
+                            -TotalFiles $totalFiles `
+                            -TotalFolders $totalFolders `
+                            -TargetPath $targetPath `
+                            -BorderColor $config.display.colors.border `
+                            -IndexColor $config.display.colors.index `
+                            -FolderColor $config.display.colors.folder `
+                            -FileColor $config.display.colors.file `
+                            -ShowBorder $config.display.showBorder
+}
