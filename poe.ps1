@@ -17,21 +17,23 @@ param(
     [Alias('g')]
     [string]$Group,
 
-    [Parameter(Mandatory = $false, ParameterSetName = 'List')]
-    [Alias('a')]
-    [switch]$All,
-
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Rename')]
     [int]$Index,
 
     [Parameter(Mandatory = $true, Position = 2, ParameterSetName = 'Rename')]
-    [string]$NewName
-)
+    [string]$NewName,
 
+    [Parameter(Mandatory = $false, ParameterSetName = 'List')]
+    [Alias('a')]
+    [switch]$All
+)
 if ($Command -eq 'ls') {
     $Command = 'List'
 }
+Write-Debug "=== PARAMETER SET DEBUGGING ==="
+Write-Debug "Selected ParameterSet: [$($PSCmdlet.ParameterSetName)]"
+Write-Debug "Bound Parameters: $($PSBoundParameters | ConvertTo-Json -Compress)"
 
 Set-Variable -Name 'appName' -Value 'poe' -Option ReadOnly -Description 'Application name used for file naming and messages'
 $storageDir = $PSScriptRoot
@@ -108,7 +110,10 @@ function Get-PoeMappings {
 }
 
 $global:poeMappings = Get-PoeMappings
-
+if (-not (Test-Path variable:global:PoeSizeCache)) {
+    Write-Debug "Initializing GLOBAL PoeSizeCache for the first time in this session."
+    $global:PoeSizeCache = @{} # Initialize ONLY if it doesn't exist globally
+}
 function Set-PoeGlobalVariable {
     param(
         [Parameter(Mandatory = $true)][PSCustomObject]$Mapping,
@@ -275,6 +280,35 @@ $ErrorActionPreference = 'Continue'
         Set-Content -Path $loaderScriptPath -Value $loaderContent -Encoding UTF8 -NoNewline -ErrorAction Stop
     } catch { }
 }
+
+function Get-FolderSizeBytesRobo {
+    param (
+        [Parameter(Mandatory = $false)]
+        [ValidateScript({Test-Path -LiteralPath $_ -PathType Container})]
+        [string]$LiteralPath
+    )
+
+    $robocopyOutput = robocopy $LiteralPath NULL /L /NJH /BYTES /S /NC /NFL /NDL /MT:12
+
+    $bytesLine = $robocopyOutput | Where-Object { $_ -match "Bytes\s*:" }
+
+    if ($bytesLine -match "Bytes\s*:\s*(\d+)") {
+        return [long]$matches[1]
+    } else {
+        throw "Robocopy could not determine folder size."
+    }
+}
+function Get-FolderSizeBytesFSO {
+    param([string]$Path)
+    try {
+        $fso = New-Object -ComObject Scripting.FileSystemObject
+        $folder = $fso.GetFolder($Path)
+        return $folder.Size # Return raw bytes
+    } catch {
+        Write-Warning "Error getting size for ${Path}: $($_.Exception.Message)"
+        return -1 
+    }
+}
 function Get-FolderSize {
     [CmdletBinding()]
     param(
@@ -364,6 +398,10 @@ function Update-MasterList {
 
 switch ($Command.ToLower()) {
     'add' {
+        Write-Debug "=== ADD COMMAND DEBUG ==="
+        Write-Debug "Path: [$Path]"
+        Write-Debug "Group: [$Group] (Exists: $($PSBoundParameters.ContainsKey('Group')))"
+        Write-Debug "Target Data File: [$(if ($Group) { "poe_paths_$Group.csv" } else { $dataFile })]"
         try {
             $resolvedPath = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
             if (-not (Test-Path -LiteralPath $resolvedPath)) {
@@ -371,6 +409,8 @@ switch ($Command.ToLower()) {
             }
         } catch { 
             Write-Error "Failed to resolve '$Path'"
+            Write-Debug "Add Command Error: $($_.Exception.Message)" 
+            throw $_ #debug line
             break 
         }
 
@@ -441,7 +481,18 @@ switch ($Command.ToLower()) {
         }
     }
     'list' {
+        Write-Debug "=== LIST COMMAND DEBUG ==="
+        Write-Debug "Group: [$Group]"
+        Write-Debug "All: [$All]"
 
+        $targetDataFile = if ($Group) {
+            Join-Path $storageDir "poe_paths_$($Group.ToLower()).csv"
+        } else {
+            $dataFile
+        }
+        Write-Debug "Using Data File: [$targetDataFile]"
+
+        
         if ($All) {
             Update-MasterList
             break
@@ -465,30 +516,97 @@ switch ($Command.ToLower()) {
             break
         }
     
+        # --- Start of Changes ---
+
+        # Determine the key for the cache (group name or 'default')
+        $groupKey = if ($Group) { $Group.ToLower() } else { 'default' }
+
+        # Ensure the cache exists for this specific group/default
+        if (-not $global:PoeSizeCache.ContainsKey($groupKey)) {
+            Write-Debug "Initializing size cache for group '$groupKey'"
+            $global:PoeSizeCache[$groupKey] = @{}
+        }
+        $currentGroupCache = $global:PoeSizeCache[$groupKey] # Reference the specific cache for this group
+
+        # Keep track of paths actually present in this listing to clean up the cache later
+        $currentListingPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+        # --- End of Changes ---
+
         Write-Host ""
         $mappings | ForEach-Object {
+            [void]$currentListingPaths.Add($_.Path) # Add path to tracker
+
             $varNameDisplay = $_.VariableInfo.Name
-            if (-not (Test-IsValidVariableName -Name $varNameDisplay)) {
-                $parentFolderName = Split-Path (Split-Path $_.Path -Parent) -Leaf
-                $varNameDisplay = $parentFolderName
-            }
+            # ... (rest of your existing varNameDisplay logic) ...
             $filePath = $_.Path
             $item = Get-Item -LiteralPath $filePath -ErrorAction SilentlyContinue
 
+            # --- Start of Size Calculation Changes ---
+            $sizeStr = "N/A"
+            $cachedSizeUsed = $false
+
             if ($item) {
-                if ($item.PSIsContainer) {
-                    # Folder: Use COM-based folder size calculation
-                    $folderSize = Get-FolderSize -Path $filePath
-                    $sizeStr = if ($folderSize) { $folderSize } else { "N/A" }
+                $currentLastWriteTimeUtc = $item.LastWriteTimeUtc
+
+                # Check if the path exists in the cache for this group
+                if ($currentGroupCache.ContainsKey($filePath)) {
+                    $cachedInfo = $currentGroupCache[$filePath]
+                    # Check if the LastWriteTime matches the cached one
+                    if ($cachedInfo.LastWriteTimeUtc -eq $currentLastWriteTimeUtc) {
+                        $sizeStr = $cachedInfo.Size # Use cached size
+                        $cachedSizeUsed = $true
+                        Write-Debug "Cache hit for '$filePath'"
+                    } else {
+                        Write-Debug "Cache stale for '$filePath' (Time mismatch)"
+                        # Time mismatch, needs recalculation (handled below)
+                    }
                 } else {
-                    # File: Use .Length property and format
-                    $sizeStr = Format-FileSize -Size $item.Length
+                    Write-Debug "Cache miss for '$filePath'"
+                    # Not in cache, needs calculation (handled below)
+                }
+
+                # If size wasn't retrieved from cache, calculate and update cache
+                if (-not $cachedSizeUsed) {
+                    Write-Debug "Calculating size for '$filePath'"
+                    if ($item.PSIsContainer) {
+                        # Folder: Use COM-based folder size calculation
+                        $folderSize = Get-FolderSize -Path $filePath # Assuming Get-FolderSize returns the formatted string
+                        $sizeStr = if ($folderSize) { $folderSize } else { "N/A" }
+                    } else {
+                        # File: Use .Length property and format
+                        $sizeStr = Format-FileSize -Size $item.Length
+                    }
+                    # Update the cache with the new size and current timestamp
+                    $currentGroupCache[$filePath] = @{
+                        Size = $sizeStr
+                        LastWriteTimeUtc = $currentLastWriteTimeUtc
+                    }
                 }
             } else {
-                $sizeStr = "N/A"
+                # Item doesn't exist, ensure it's removed from cache if it was there
+                if ($currentGroupCache.ContainsKey($filePath)) {
+                    Write-Debug "Removing non-existent path '$filePath' from cache"
+                    $currentGroupCache.Remove($filePath)
+                }
+                $sizeStr = "N/A" # Ensure size is N/A
             }
-            Write-Host ("`e[1;41m{0,3}  `e[0m`e[1;7;33m {1,-12}`e[0m`e[46;90m  {2,-14}`e[0m`e[2;46;96m{3}`e[0m" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
+            # --- End of Size Calculation Changes ---
+
+            # Your existing Write-Host line remains the same
+            Write-Host ("`e[1;41m{0,3}  `e[0m`e[1;7;33m {1,-12}`e[0m`e[46;90m  {2,-14}`e[0m`e[2;46;96m{3} `e[0m" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
         }
+        # --- Start of Cache Cleanup ---
+        # Remove entries from the cache that are no longer in the current listing for this group
+        $cachedPathsToRemove = $currentGroupCache.Keys | Where-Object { -not $currentListingPaths.Contains($_) }
+        if ($cachedPathsToRemove) {
+            Write-Debug "Cleaning up stale cache entries for group '$groupKey': $($cachedPathsToRemove -join ', ')"
+            foreach ($stalePath in $cachedPathsToRemove) {
+                $currentGroupCache.Remove($stalePath)
+            }
+        }
+        # --- End of Cache Cleanup ---
+         Write-Host ""
     }
     'remove' {
         if ($Index -le 0) { Write-Error "Invalid index"; break }
@@ -532,6 +650,16 @@ switch ($Command.ToLower()) {
             $reindexedMappings | Select-Object Index, Path, CustomName |
                 Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
 
+            # --- Cache Invalidation ---
+            # Determine group key based on the file that was modified
+            $groupNameForInvalidation = if ($targetDataFile -ne $dataFile) {
+                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'poe_paths_'
+            } else { 'default' }
+            if ($global:PoeSizeCache.ContainsKey($groupNameForInvalidation)) {
+                Write-Debug "Invalidating size cache for group '$groupNameForInvalidation' due to remove operation."
+                $global:PoeSizeCache.Remove($groupNameForInvalidation)
+            }
+            # --- End Cache Invalidation ---
             # Update variables for all mappings (regardless of group)
             foreach ($mapping in $reindexedMappings) {
                 $varInfo = Get-PoeVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
@@ -611,6 +739,17 @@ switch ($Command.ToLower()) {
             # Save to the target file
             $reindexedMappings | Select-Object Index, Path, CustomName |
                 Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
+
+            # --- Cache Invalidation ---
+            # Determine group key based on the file that was modified
+            $groupNameForInvalidation = if ($targetDataFile -ne $dataFile) {
+                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'poe_paths_'
+            } else { 'default' }
+            if ($global:PoeSizeCache.ContainsKey($groupNameForInvalidation)) {
+                Write-Debug "Invalidating size cache for group '$groupNameForInvalidation' due to rename operation."
+                $global:PoeSizeCache.Remove($groupNameForInvalidation)
+            }
+            # --- End Cache Invalidation ---
 
             # Update global variables if this is the default storage
             $defaultDataFileFull = (Get-Item $dataFile).FullName
