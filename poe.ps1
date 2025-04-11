@@ -26,7 +26,11 @@ param(
 
     [Parameter(Mandatory = $false, ParameterSetName = 'List')]
     [Alias('a')]
-    [switch]$All
+    [switch]$All,
+
+    [Parameter(Mandatory = $false, ParameterSetName = 'List')]
+    [ValidateSet(1, 2, 3)]
+    [int]$ColorMode
 )
 if ($Command -eq 'ls') {
     $Command = 'List'
@@ -39,6 +43,52 @@ Set-Variable -Name 'appName' -Value 'poe' -Option ReadOnly -Description 'Applica
 $storageDir = $PSScriptRoot
 $dataFile = Join-Path $storageDir "poe_paths.csv"
 $loaderScriptPath = Join-Path $storageDir "poe_loader.ps1"
+
+# --- Configuration Loading ---
+$configFileName = "poesettings.json"
+# Try to find the config relative to the script first, then in the current dir
+$scriptConfPath = Join-Path $PSScriptRoot ".config" $configFileName
+$currentDirConfPath = Join-Path $PWD ".config" $configFileName
+
+$configFilePath = if (Test-Path $scriptConfPath) {
+    $scriptConfPath
+} elseif (Test-Path $currentDirConfPath) {
+    $currentDirConfPath
+} else {
+    Write-Warning "Configuration file '$configFileName' not found in script dir or current dir .config subfolder."
+    $null
+}
+
+$poeConfig = $null
+if ($configFilePath -and (Test-Path $configFilePath)) {
+    try {
+        $poeConfig = Get-Content -Raw -Path $configFilePath | ConvertFrom-Json -ErrorAction Stop
+        Write-Debug "Loaded configuration from: $configFilePath"
+    } catch {
+        Write-Warning "Error reading or parsing configuration file '$configFilePath': $_"
+        # Define default structure in case config fails to load, to prevent errors later
+        $poeConfig = [PSCustomObject]@{
+            ColorMode = 1
+            SimpleColors = [PSCustomObject]@{ EvenRow = '30;106'; OddRow = '7;30;46' }
+            AdvancedColors = [PSCustomObject]@{
+                EvenRow = [PSCustomObject]@{ Index = '1;41'; Name = '30;1;43'; Size = '44;90'; Path = '44;90' }
+                OddRow = [PSCustomObject]@{ Index = '1;101'; Name = '30;1;103'; Size = '90;104'; Path = '90;104' }
+            }
+        }
+    }
+} else {
+     Write-Warning "Using default configuration values."
+     # Define default structure if config file doesn't exist
+     $poeConfig = [PSCustomObject]@{
+            ColorMode = 1
+            SimpleColors = [PSCustomObject]@{ EvenRow = '30;106'; OddRow = '7;30;46' }
+            AdvancedColors = [PSCustomObject]@{
+                EvenRow = [PSCustomObject]@{ Index = '1;41'; Name = '30;1;43'; Size = '44;90'; Path = '44;90' }
+                OddRow = [PSCustomObject]@{ Index = '1;101'; Name = '30;1;103'; Size = '90;104'; Path = '90;104' }
+            }
+        }
+}
+# --- End Configuration Loading ---
 
 function Test-IsValidVariableName {
     param([string]$Name)
@@ -67,12 +117,6 @@ function Get-PoeVariableInfo {
         return [PSCustomObject]@{ Name = $folderName; Type = 'FolderName' }
     }
     return [PSCustomObject]@{ Name = "$PathIndex"; Type = 'Index' }
-}
-
-function Reset-C {
-    # reset text color
-    $escapeCode = [char]0x1b
-    return "$($escapeCode)[0m"
 }
 function Get-PoeMappings {
     param([string]$FilePath = $dataFile)
@@ -400,6 +444,77 @@ function Update-MasterList {
         @{Label="Paths"; Expression={$_.PathCount}}
     )
 }
+function Format-PoeListRow {
+    param(
+        [Parameter(Mandatory=$true)]
+        [int]$Index,
+
+        [Parameter(Mandatory=$true)]
+        [string]$Name,
+
+        [Parameter(Mandatory=$true)]
+        [string]$Size,
+
+        [Parameter(Mandatory=$true)]
+        [string]$Path,
+
+        [Parameter(Mandatory=$true)]
+        [int]$RowNumber,
+
+        [Parameter(Mandatory=$true)]
+        [int]$ColorMode, # 1=None, 2=Simple, 3=Advanced
+
+        [Parameter(Mandatory=$false)] # Not needed for ColorMode 3
+        [psobject]$ColorConfig
+    )
+
+    $b = "$([char]0x1b)" # ANSI Escape Sequence Begin
+    $e = "$([char]0x1b)[0m" # ANSI Escape Sequence End (Reset)
+
+    # Define column widths (adjust as needed)
+    $indexWidth = 2
+    $nameWidth = 10
+    $sizeWidth = 9
+    $pathWidth = 40
+
+    switch ($ColorMode) {
+        1 { # No Color Mode
+            return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path
+        }
+        default { # Fallback for unexpected ColorMode values
+             Write-Warning "Invalid ColorMode '$ColorMode'. Falling back to no color."
+             return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path
+        }
+        2 { # Simple Mode
+            if (-not $ColorConfig -or -not $ColorConfig.SimpleColors) { Write-Warning "SimpleColors configuration missing."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path }
+            $rowType = if ($RowNumber % 2 -eq 0) { 'EvenRow' } else { 'OddRow' }
+            $colorCode = $ColorConfig.SimpleColors.$rowType
+            if (-not $colorCode) { Write-Warning "Color code for '$rowType' missing in SimpleColors."; $colorCode = '' } # Fallback
+
+            return "$b[${colorCode}m{0,$indexWidth} | {1,-$nameWidth} | {2,-$sizeWidth} | {3, -$pathWidth} $e" -f $Index, $Name, $Size, $Path
+        }
+        3 { # Advanced Mode
+            if (-not $ColorConfig -or -not $ColorConfig.AdvancedColors) { Write-Warning "AdvancedColors configuration missing."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path }
+            $rowType = if ($RowNumber % 2 -eq 0) { 'EvenRow' } else { 'OddRow' }
+            $colors = $ColorConfig.AdvancedColors.$rowType
+            if (-not $colors) { Write-Warning "Color object for '$rowType' missing in AdvancedColors."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path } # Fallback
+
+            # Get individual colors, providing fallbacks if keys are missing
+            $c1 = $colors.PSObject.Properties['Index'].Value # Index Color
+            $c2 = $colors.PSObject.Properties['Name'].Value  # Name Color
+            $c3 = $colors.PSObject.Properties['Size'].Value  # Size Color
+            $c4 = $colors.PSObject.Properties['Path'].Value  # Path Color
+
+            # Build the colored string segment by segment
+            $formattedIndex = "$b[${c1}m{0,$indexWidth} $e"-f$Index
+            $formattedName  = "$b[${c2}m  {0,-$nameWidth}$e"-f $Name
+            $formattedSize  = "$b[${c3}m  {0,-$sizeWidth}$e" -f $Size
+            $formattedPath  = "$b[${c4}m{0,-$pathWidth}$e" -f $Path
+
+            return "$formattedIndex$formattedName$formattedSize$formattedPath" # Note: Spaces between segments are not colored by default here. Adjust if needed.
+        }
+    }
+}
 
 switch ($Command.ToLower()) {
     'add' {
@@ -497,6 +612,56 @@ switch ($Command.ToLower()) {
         }
         Write-Debug "Using Data File: [$targetDataFile]"
 
+        # --- Determine Effective Color Mode ---
+        # Priority: Command-line parameter -> Config file -> Default (1)
+        $effectiveColorMode = 1 # Default to 1 (Simple)
+        $updateConfig = $false
+        
+        if ($PSBoundParameters.ContainsKey('ColorMode')) {
+            # Parameter was explicitly used
+            $effectiveColorMode = $ColorMode # Use parameter value for this run
+            Write-Debug "Using ColorMode from parameter: $effectiveColorMode"
+    
+            # Check if config exists and if the value needs updating
+            if ($poeConfig -and $poeConfig.PSObject.Properties.Match('ColorMode').Count -gt 0) {
+                if ($poeConfig.ColorMode -ne $ColorMode) {
+                     Write-Verbose "Updating ColorMode configuration setting from $($poeConfig.ColorMode) to $ColorMode."
+                     $poeConfig.ColorMode = $ColorMode # Update the config object in memory
+                     $updateConfig = $true # Mark config for saving
+                } else {
+                     Write-Debug "Parameter ColorMode ($ColorMode) matches config file. No update needed."
+                }
+            } else {
+                Write-Warning "Cannot update configuration: \$poeConfig object not loaded or missing ColorMode property."
+            }
+    
+        } elseif ($poeConfig -and $poeConfig.PSObject.Properties.Match('ColorMode').Count -gt 0) {
+            # Parameter not used, use config file value (if valid)
+            if ($poeConfig.ColorMode -in 1, 2, 3) {
+                $effectiveColorMode = $poeConfig.ColorMode
+                Write-Debug "Using ColorMode from config: $effectiveColorMode"
+            } else {
+                Write-Warning "Invalid ColorMode '$($poeConfig.ColorMode)' in config file. Using default mode 1 for this run."
+                $effectiveColorMode = 1
+                # Optionally: Correct the invalid value in the config here if desired
+                # $poeConfig.ColorMode = 1
+                # $updateConfig = $true
+            }
+        } else {
+            # Parameter not used and config value unavailable/invalid, use default
+            Write-Debug "Using default ColorMode: $effectiveColorMode"
+        }
+    
+        # --- Save Config if it was Updated ---
+        if ($updateConfig -and $configFilePath) {
+            try {
+                # Use a sufficient depth to ensure nested objects like AdvancedColors are saved correctly
+                $poeConfig | ConvertTo-Json -Depth 5 | Set-Content -Path $configFilePath -Encoding UTF8 -Force -ErrorAction Stop
+                Write-Verbose "Configuration saved successfully to '$configFilePath'."
+            } catch {
+                Write-Warning "Failed to save updated configuration to '$configFilePath': $_"
+            }
+        }
         
         if ($All) {
             Update-MasterList
@@ -508,46 +673,35 @@ switch ($Command.ToLower()) {
         } else {
             $dataFile
         }
-    
-        # Load mappings from the correct file 
         $mappings = Get-PoeMappings -FilePath $targetDataFile
-
         $global:LastListedPaths = $mappings
         $global:LastListSource = 'poe' 
         $global:PoeLastListedSourceFile = $targetDataFile
-    
         if ($mappings.Count -eq 0) {
             Write-Host "No paths saved in $(if ($Group) { "group '$Group'" } else { 'default storage' })"
             $global:LastListedPaths = $null
             break
         }
-    
-        # Determine the key for the cache (group name or 'default')
+        # --- Cache Handling ---
         $groupKey = if ($Group) { $Group.ToLower() } else { 'default' }
-
-        # Ensure the cache exists for this specific group/default
         if (-not $global:PoeSizeCache.ContainsKey($groupKey)) {
             Write-Debug "Initializing size cache for group '$groupKey'"
             $global:PoeSizeCache[$groupKey] = @{}
         }
-        $currentGroupCache = $global:PoeSizeCache[$groupKey] # Reference the specific cache for this group
-
-        # Keep track of paths actually present in this listing to clean up the cache later
+        $currentGroupCache = $global:PoeSizeCache[$groupKey]
         $currentListingPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        # --- End Cache Handling ---
 
-        Write-Host ""
+        Write-Host "" # Header Space
+        # --- Main Listing Loop ---
         $mappings | ForEach-Object {
-            [void]$currentListingPaths.Add($_.Path) # Add path to tracker
-
+            [void]$currentListingPaths.Add($_.Path) # Add path to tracker for cache cleanup
             $varNameDisplay = $_.VariableInfo.Name
-            # ... (rest of your existing varNameDisplay logic) ...
             $filePath = $_.Path
             $item = Get-Item -LiteralPath $filePath -ErrorAction SilentlyContinue
-
-            # --- Start of Size Calculation Changes ---
+            # --- Size Calculation/Caching ---
             $sizeStr = "N/A"
             $cachedSizeUsed = $false
-
             if ($item) {
                 $currentLastWriteTimeUtc = $item.LastWriteTimeUtc
 
@@ -586,53 +740,29 @@ switch ($Command.ToLower()) {
                     }
                 }
             } else {
-                # Item doesn't exist, ensure it's removed from cache if it was there
                 if ($currentGroupCache.ContainsKey($filePath)) {
                     Write-Debug "Removing non-existent path '$filePath' from cache"
                     $currentGroupCache.Remove($filePath)
                 }
-                $sizeStr = "N/A" # Ensure size is N/A
+                $sizeStr = "N/A"
             }
-            # --- End of Size Calculation Changes ---
-
-            # --- Non-Color Mode ---
-
-            # $Boldtext = if ($_.Index % 2 -eq 0) { '1' } else { '49' }  # light gray vs white
-
-            # Write-Host ("`e[${Boldtext}m {0,3}  {1,-12}  {2,-14} {3} `e[0m" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
-
-
-            # --- Simple Color Themes ---
+            # --- End Size Calculation/Caching ---
             
-            # $bgColor = if ($_.Index % 2 -eq 0) { '106' } else { '46' }  # light gray vs white
-            # $textColor = '30'  # black text
+            # --- Format and Output ---
+            $rowString = Format-PoeListRow -Index $_.Index `
+                                          -Name $varNameDisplay `
+                                          -Size $sizeStr `
+                                          -Path $_.Path `
+                                          -RowNumber $i `
+                                          -ColorMode $effectiveColorMode `
+                                          -ColorConfig $poeConfig # Pass the whole config object
 
-            # Write-Host ("`e[1;${bgColor};${textColor}m {0,3}  {1,-12}  {2,-14} {3} `e[0m" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
+            Write-Host $rowString
+            # --- End Format and Output ---
+            $i++ # Increment row counter
+        }# --- End ForEach-Object Process ---
 
-
-            # --- Advanced Color Themes ---
-            if ($_.Index % 2 -eq 0) {
-                $c1 = '1;41';     $c2 = '30;1;43';   $c3 = '90;44';    $c4 = '90;44'
-            } else {
-                $c1 = '1;101';     $c2 = '30;1;103';   $c3 = '90;104';    $c4 = '90;104'
-            }
-            $empty = @(
-                [PSCustomObject]@{ columnB = "|"; index = 1; name = "Music";    size = "1GB"; path = "D:\Music";    columnE = ""  }
-            )
-            $line = @(
-                "{0,0}"-f$empty.columnB
-                "`e[${c1}m{0,3}  `e[0m"-f$_.Index
-                "`e[${c2}m {0,-10} `e[0m"-f$varNameDisplay
-                "`e[${c3}m {0,-8}`e[0m"-f$sizeStr
-                "`e[${c4}m {0,-30} `e[0m"-f$_.Path
-                "`e[${c4}m {0,0}`e[0m"-f$empty.name
-            ) -join''
-
-            Write-Host $line
-
-
-        }
-        # --- Start of Cache Cleanup ---
+        # --- Cache Cleanup ---
         # Remove entries from the cache that are no longer in the current listing for this group
         $cachedPathsToRemove = $currentGroupCache.Keys | Where-Object { -not $currentListingPaths.Contains($_) }
         if ($cachedPathsToRemove) {
@@ -642,7 +772,7 @@ switch ($Command.ToLower()) {
             }
         }
         # --- End of Cache Cleanup ---
-         Write-Host ""
+         Write-Host "" # Footer Space
     }
     'remove' {
         if ($Index -le 0) { Write-Error "Invalid index"; break }

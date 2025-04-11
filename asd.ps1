@@ -20,8 +20,9 @@ Import-Module "$PSScriptRoot\Lib\ConfigHelper.psm1"
 if (-not $global:ASDPrevDir) { 
     $global:ASDPrevDir = @() 
 }
-$global:PoeLastListedPaths = $global:PoeLastListedPaths ?? @()
-
+if ($null -eq $global:PoeLastListedPaths) {
+    $global:PoeLastListedPaths = @()
+}
 if (-not $global:PSBoundParameters.ContainsKey('LastListSource')) {
     $global:LastListSource = $null # Or 'none', ''
 }
