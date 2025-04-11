@@ -69,6 +69,11 @@ function Get-PoeVariableInfo {
     return [PSCustomObject]@{ Name = "$PathIndex"; Type = 'Index' }
 }
 
+function Reset-C {
+    # reset text color
+    $escapeCode = [char]0x1b
+    return "$($escapeCode)[0m"
+}
 function Get-PoeMappings {
     param([string]$FilePath = $dataFile)
     $mappings = [System.Collections.Generic.List[object]]::new()
@@ -517,8 +522,6 @@ switch ($Command.ToLower()) {
             break
         }
     
-        # --- Start of Changes ---
-
         # Determine the key for the cache (group name or 'default')
         $groupKey = if ($Group) { $Group.ToLower() } else { 'default' }
 
@@ -531,8 +534,6 @@ switch ($Command.ToLower()) {
 
         # Keep track of paths actually present in this listing to clean up the cache later
         $currentListingPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-
-        # --- End of Changes ---
 
         Write-Host ""
         $mappings | ForEach-Object {
@@ -594,8 +595,42 @@ switch ($Command.ToLower()) {
             }
             # --- End of Size Calculation Changes ---
 
-            # Your existing Write-Host line remains the same
-            Write-Host ("`e[1;41m{0,3}  `e[0m`e[1;7;33m {1,-12}`e[0m`e[46;90m  {2,-14}`e[0m`e[2;46;96m{3} `e[0m" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
+            # --- Non-Color Mode ---
+
+            # $Boldtext = if ($_.Index % 2 -eq 0) { '1' } else { '49' }  # light gray vs white
+
+            # Write-Host ("`e[${Boldtext}m {0,3}  {1,-12}  {2,-14} {3} `e[0m" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
+
+
+            # --- Simple Color Themes ---
+            
+            # $bgColor = if ($_.Index % 2 -eq 0) { '106' } else { '46' }  # light gray vs white
+            # $textColor = '30'  # black text
+
+            # Write-Host ("`e[1;${bgColor};${textColor}m {0,3}  {1,-12}  {2,-14} {3} `e[0m" -f $_.Index, $varNameDisplay, $sizeStr, $_.Path)
+
+
+            # --- Advanced Color Themes ---
+            if ($_.Index % 2 -eq 0) {
+                $c1 = '1;41';     $c2 = '30;1;43';   $c3 = '90;44';    $c4 = '90;44'
+            } else {
+                $c1 = '1;101';     $c2 = '30;1;103';   $c3 = '90;104';    $c4 = '90;104'
+            }
+            $empty = @(
+                [PSCustomObject]@{ columnB = "|"; index = 1; name = "Music";    size = "1GB"; path = "D:\Music";    columnE = ""  }
+            )
+            $line = @(
+                "{0,0}"-f$empty.columnB
+                "`e[${c1}m{0,3}  `e[0m"-f$_.Index
+                "`e[${c2}m {0,-10} `e[0m"-f$varNameDisplay
+                "`e[${c3}m {0,-8}`e[0m"-f$sizeStr
+                "`e[${c4}m {0,-30} `e[0m"-f$_.Path
+                "`e[${c4}m {0,0}`e[0m"-f$empty.name
+            ) -join''
+
+            Write-Host $line
+
+
         }
         # --- Start of Cache Cleanup ---
         # Remove entries from the cache that are no longer in the current listing for this group

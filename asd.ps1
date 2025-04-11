@@ -120,7 +120,7 @@ if ($Target -match '^\d+$') {
             $global:ASDPrevDir = (@($global:ASDPrevDir | ForEach-Object { $_.ToString() }) + $currentBeforeChange) | Select-Object -Last 4
         }
     } else {  # It's a file
-        Start-Process -FilePath $mapping.Path
+        Invoke-Item -LiteralPath $mapping.Path
         exit 0
     }
     
