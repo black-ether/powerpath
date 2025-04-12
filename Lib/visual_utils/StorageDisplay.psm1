@@ -1,21 +1,4 @@
 # Module file: .\Lib\visual_utils\StorageDisplay.psm1
-
-# Internal Helper Functions
-
-function Test-FS {
-    [CmdletBinding()]
-    [OutputType([long])]
-    param (
-        [Parameter(Mandatory=$true)]
-        [string]$Path
-    )
-
-    $folderSize = (Get-ChildItem $Path -Recurse | Measure-Object -Property Length -Sum).Sum
-    return [long]$folderSize
-}
-
-
-
 function Get-FolderSizeBytes {
     param (
         [Parameter(Mandatory = $false)]
@@ -72,7 +55,7 @@ function Write-StorageInfo {
 
     process {
         try {
-            $resolvedItem = Get-Item -LiteralPath $Path -ErrorAction Stop
+            $resolvedItem = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
             $resolvedPath = $resolvedItem.FullName
 
             # --- Drive Root ---
@@ -91,7 +74,7 @@ function Write-StorageInfo {
             }
             # --- Folder ---
             elseif ($resolvedItem -is [System.IO.DirectoryInfo]) {
-                $folderSizeBytes = Get-FolderSizeBytes -LiteralPath $resolvedPath
+                $folderSizeBytes = Get-FolderSizeBytes -LiteralPath $resolvedPath -ErrorAction Stop
                 if ($null -eq $folderSizeBytes) { return } # Warning already shown by helper
 
                 $containingDrive = Get-PSDrive -Name $resolvedItem.PSDrive.Name -PSProvider FileSystem -ErrorAction SilentlyContinue

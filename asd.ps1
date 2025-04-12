@@ -5,6 +5,8 @@ param(
     [int]$DisplayFiles = -1,
     [Alias("dd")]
     [int]$DisplayDirectories = -1,
+    [Alias("a")]
+    [switch]$ShowAll,
     [Parameter(HelpMessage = "Sort items by: name, dm (date modified), dc (date created), s (size), t (file type).")]
     [ValidateSet('name', 'dm', 'dc', 's', 't')]
     [string]$Sort = "name"
@@ -14,7 +16,6 @@ Import-Module "$PSScriptRoot\Lib\visual_utils\StorageDisplay.psm1"
 Import-Module "$PSScriptRoot\Lib\visual_utils\DisplayHelper.psm1"
 Import-Module "$PSScriptRoot\Lib\ConfigHelper.psm1" 
 
-# Function to retrieve and prepare directory contents for display
 
 # Initialize global variables
 if (-not $global:ASDPrevDir) { 
@@ -88,7 +89,7 @@ if ($Target -eq '-') {
 # Handle index-based navigation
 if ($Target -match '^\d+$') {
     $IndexParam = [int]$Target
-    $mapping = $null # Initialize mapping variable
+    $mapping = $null
 
     if ($null -eq $global:LastListedPaths -or $global:LastListedPaths.Count -eq 0) {
         Write-Error "No items listed in the current session. Run 'asd' or 'poe ls' first."
@@ -105,7 +106,7 @@ if ($Target -match '^\d+$') {
     # Check if the path is a file or directory
     $mappingItem = $null
     try {
-        $mappingItem = Get-Item -LiteralPath $mapping.Path -ErrorAction Stop
+        $mappingItem = Get-Item -LiteralPath $mapping.Path -Force -ErrorAction Stop
     } catch {
         Write-Error "Path not found or inaccessible: $($mapping.Path)"
         exit 1
@@ -159,7 +160,11 @@ if (-not $targetPath) {
 # --- Get Directory Contents ---
 if ($targetPath) {
     # ... (Get-DirectoryContents call remains the same) ...
-    $directoryData = Get-DirectoryContents -LiteralPath $targetPath -Configuration $config -SortBy $Sort
+    $directoryData = Get-DirectoryContents -LiteralPath $targetPath `
+                                           -Configuration $config `
+                                           -SortBy $Sort `
+                                           -ShowAll:$ShowAll
+
     $itemsToDisplay = @($directoryData.ItemsToDisplay)
     $totalFiles = $directoryData.TotalFiles
     $totalFolders = $directoryData.TotalFolders

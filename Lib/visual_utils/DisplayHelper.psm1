@@ -27,7 +27,10 @@ function Get-DirectoryContents {
 
         [Parameter()]
         [ValidateSet('name', 'dm', 'dc', 's', 't')]
-        [string]$SortBy = "name"
+        [string]$SortBy = "name",
+
+        [Parameter(Mandatory=$false)]
+        [switch]$ShowAll
 
     )
 
@@ -35,29 +38,64 @@ function Get-DirectoryContents {
     $allItemsForCount = Get-ChildItem -Path $LiteralPath -Force -ErrorAction SilentlyContinue # Add EA for robustness
     $totalFiles = 0
     $totalFolders = 0
-    if ($allItemsForCount) { # Check if GCI returned anything
-         $totalFiles = ($allItemsForCount | Where-Object { -not $_.PSIsContainer }).Count
-         $totalFolders = ($allItemsForCount | Where-Object { $_.PSIsContainer }).Count
+    if ($allItemsForCount) {
+        $totalFiles = ($allItemsForCount | Where-Object { -not $_.PSIsContainer }).Count
+        $totalFolders = ($allItemsForCount | Where-Object { $_.PSIsContainer }).Count
+   }
+
+
+   $gciDisplayParams = @{ Path = $LiteralPath; ErrorAction = 'SilentlyContinue' }
+    if ($ShowAll) {
+        # If -a is used, force retrieval of all items (including hidden)
+        $gciDisplayParams.Force = $true
     }
-
-    # Get items for display (without -Force, like original display)
-    $itemsForDisplayRaw = Get-ChildItem -Path $LiteralPath -ErrorAction SilentlyContinue
-
-    # Build the display list according to config and original sort order
+    # Retrieve the initial set of items to potentially display
+    $potentialDisplayItems = Get-ChildItem @gciDisplayParams
+    # Filter items based on configuration ONLY if $ShowAll is FALSE
+    $filteredItems = @()
+    if ($potentialDisplayItems) { # Check if GCI returned anything
+        if ($ShowAll) {
+            # If -a is used, bypass configuration filtering, take all retrieved items
+            $filteredItems = $potentialDisplayItems
+        } else {
+            # If -a is NOT used, apply filtering based on configuration
+            foreach ($item in $potentialDisplayItems) {
+                if ($item.PSIsContainer) {
+                    # It's a directory, include if config allows
+                    if ($Configuration.display.directories -eq 1) {
+                        $filteredItems += $item
+                    }
+                } else {
+                    # It's a file, include if config allows
+                    if ($Configuration.display.files -eq 1) {
+                        $filteredItems += $item
+                    }
+                }
+            }
+        }
+    }
+    # --- REVISED SORTING LOGIC (applied AFTER filtering) ---
     $itemsToDisplay = @()
-    if ($itemsForDisplayRaw) { # Check if GCI returned anything
+    if ($filteredItems) { # Only sort if there are items left after filtering
         $sortParams = @{ Property = "Name"; Descending = $false } # Default sort parameters
-        $fso = $null
+        $fso = $null # Initialize $fso outside the specific sort block
+
+        # Determine sort parameters based on $SortBy
         if ($SortBy -eq 's') {
             try {
                 $fso = New-Object -ComObject Scripting.FileSystemObject
-                # Define the calculated property for size sort
                 $sortParams.Property = @{
                     Expression = {
                         if ($_.PSIsContainer) {
                             try {
                                 if (Test-Path -LiteralPath $_.FullName -PathType Container) {
-                                    return Get-FolderSizeBytes -LiteralPath $_.FullName
+                                    # Use helper function if available, otherwise estimate or skip
+                                    if (Get-Command Get-FolderSizeBytes -ErrorAction SilentlyContinue) {
+                                        return Get-FolderSizeBytes -LiteralPath $_.FullName
+                                    } else {
+                                        Write-Warning "Get-FolderSizeBytes not found. Folder size sort might be inaccurate."
+                                        return -1 # Indicate error or unknown size
+                                    }
                                 } else {
                                     Write-Warning "Folder disappeared before size calculation: '$($_.FullName)'"
                                     return -1
@@ -71,55 +109,56 @@ function Get-DirectoryContents {
                         }
                     }
                 }
-                
-                $sortParams.Descending = $true # Sort largest first for size
+                $sortParams.Descending = $true # Largest first for size
             } catch {
                 Write-Error "Failed to create Scripting.FileSystemObject. Cannot sort by size. $($_.Exception.Message)"
-                # Revert to default name sort if COM object fails
                 $SortBy = 'name' # Fallback to name sort
                 $sortParams.Property = "Name"
                 $sortParams.Descending = $false
             }
         } elseif ($SortBy -eq 'dm') {
             $sortParams.Property = "LastWriteTime"
-            # $sortParams.Descending = $true # Uncomment if you prefer newest first
+            # $sortParams.Descending = $true # Uncomment for newest first
         } elseif ($SortBy -eq 'dc') {
             $sortParams.Property = "CreationTime"
-            # $sortParams.Descending = $true # Uncomment if you prefer newest first
+            # $sortParams.Descending = $true # Uncomment for newest first
         } elseif ($SortBy -eq 't') {
-            # 't' (type) uses default 'name' sort within existing type groups
-            $sortParams.Property = "Extension", "Name"
-        }
-        # Else: 'name' sort is already set as the default
+             # Group directories first, then sort by extension/name
 
-        # --- Apply sorting ---
-        # Get directories and sort them
-        $sortedDirectories = @()
-        if ($Configuration.display.directories -eq 1) {
-             $sortedDirectories = $itemsForDisplayRaw | Where-Object { $_.PSIsContainer } | Sort-Object @sortParams
+             $sortParams = @(
+                 @{ Expression = { -not $_.PSIsContainer }; Ascending = $true }, # Files (false) before Folders (true) is default, use -not to reverse
+                 @{ Expression = { $_.PSIsContainer }; Ascending = $true }, # Folders first (true before false)
+                 @{ Expression = { if ($_.PSIsContainer) { 1 } else { $_.Extension } }; Ascending = $true }, # Sort folders together (using 1), then by extension
+                 @{ Expression = { $_.Name }; Ascending = $true } # Then by name
+             )
+             # Sort-Object handles multiple properties correctly
+             $itemsToDisplay = $filteredItems | Sort-Object $sortParams
+        } else { # 'name' or default
+             # Group directories first, then sort by name
+             $sortParams = @(
+                 @{ Expression = { $_.PSIsContainer }; Ascending = $true }, # Folders first
+                 @{ Expression = { $_.Name }; Ascending = $true } # Then by name
+             )
+             $itemsToDisplay = $filteredItems | Sort-Object $sortParams
         }
 
-        # Get files and sort them
-        $sortedFiles = @()
-        if ($Configuration.display.files -eq 1) {
-             $sortedFiles = $itemsForDisplayRaw | Where-Object { -not $_.PSIsContainer } | Sort-Object @sortParams
+        # Apply sorting if not handled by specific cases ('t' or 'name' above)
+        if ($SortBy -ne 't' -and $SortBy -ne 'name') {
+             $itemsToDisplay = $filteredItems | Sort-Object @sortParams
         }
 
-        # Combine sorted lists
-        $itemsToDisplay = @($sortedDirectories) + @($sortedFiles)
-         # --- END OF REVISED SORTING ---
-    }
 
-    # Clean up COM object if it was created
-    if ($null -ne $fso) {
-        try {
-            [System.Runtime.InteropServices.Marshal]::ReleaseComObject($fso) | Out-Null
-        } catch {
-            Write-Warning "Error releasing COM object: $($_.Exception.Message)"
+        # Clean up COM object if it was created
+        if ($null -ne $fso) {
+            try {
+                [System.Runtime.InteropServices.Marshal]::ReleaseComObject($fso) | Out-Null
+            } catch {
+                Write-Warning "Error releasing COM object: $($_.Exception.Message)"
+            }
+            Remove-Variable fso -ErrorAction SilentlyContinue
+            [System.GC]::Collect()
+            [System.GC]::WaitForPendingFinalizers()
         }
-        Remove-Variable fso -ErrorAction SilentlyContinue
-        [System.GC]::Collect()
-        [System.GC]::WaitForPendingFinalizers()
     }
 
     # Return results as an object
@@ -395,9 +434,6 @@ function Write-FormattedListDisplay {
         # Display Footer When NO Items Exist (Conditional)
         if ($ShowCounter -or $ShowSize) {
                 Write-DisplayFooter -TotalFiles $TotalFiles -TotalFolders $TotalFolders -Path $TargetPath -ShowSize $ShowSize -ShowCounter $ShowCounter
-        }else {
-            # Optionally, print a blank line if nothing else is shown and no border exists
-            if (-not $ShowBorder) { Write-Host "" }
         }
     } # --- End of ELSE (no items) ---
 
@@ -417,17 +453,16 @@ function Write-DisplayFooter {
         Write-Host ""
     }
     if ($ShowCounter) {
-        Write-Host "$TotalFiles Files, $TotalFolders Folders     " -NoNewline -ForegroundColor DarkGray
+        Write-Host "$TotalFiles Files, $TotalFolders Folders      " -NoNewline -ForegroundColor DarkGray
     }
     if ($ShowSize) {
         Write-StorageInfo -Path $Path
     }
     elseif ($ShowCounter) {
-        Write-Host ""
     }
     if ($ShowCounter -or $ShowSize) {
         if ($ShowCounter -and -not $ShowSize) {
-            Write-Host ""
+            # Write-Host ""
         }
         elseif ($ShowSize){
         }
@@ -436,7 +471,7 @@ function Write-DisplayFooter {
    }
 
    if ($ShowCounter -and !$ShowSize) {
-     Write-Host "" 
+    #  Write-Host "" 
    }
 }
 Export-ModuleMember -Function Get-CharWidth, Get-VisualWidth, Format-ItemList, Get-FormattedRows, Write-DisplayFooter, Write-FormattedListDisplay, Get-DirectoryContents
