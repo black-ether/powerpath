@@ -290,6 +290,12 @@ function Write-FormattedListDisplay {
         [Parameter(Mandatory)]
         [string]$TargetPath,
 
+        [Parameter(Mandatory=$false)]
+        [bool]$ShowSize = $true,
+
+        [Parameter(Mandatory=$false)]
+        [bool]$ShowCounter = $true,
+
         # Optional parameters for customization
         [string]$BorderColor = "Blue",
         [string]$IndexColor = "DarkYellow",
@@ -362,12 +368,8 @@ function Write-FormattedListDisplay {
                     $namePadded = $item.NameString + (' ' * $namePaddingCount)
 
                     Write-Host $namePadded -NoNewline -ForegroundColor $nameColor
-
-                    # $currentLineContentLength += $totalWidthPerItem # Track length (if needed elsewhere)
                 } else {
-                    # If fewer items in this row than columns, add padding for empty columns
                     Write-Host (' ' * $totalWidthPerItem) -NoNewline
-                    # $currentLineContentLength += $totalWidthPerItem
                 }
             } # End column loop
 
@@ -377,32 +379,64 @@ function Write-FormattedListDisplay {
             } else {
                 Write-Host # Newline if no border
             }
-        } # End row loop
+        } # End row loop (foreach $row...)
 
+        # --- Display Bottom Border ---
         if ($ShowBorder) {
             Write-Host "└$('─' * $borderWidth)┘" -ForegroundColor $BorderColor
         }
 
-        # Call footer function (already in this module)
-        Write-DisplayFooter -TotalFiles $TotalFiles -TotalFolders $TotalFolders -Path $TargetPath
-    }
+        # --- Display Footer (Conditional) ---
+        if ($ShowCounter -or $ShowSize) {
+            Write-DisplayFooter -TotalFiles $TotalFiles -TotalFolders $TotalFolders -Path $TargetPath -ShowSize $ShowSize -ShowCounter $ShowCounter
+        }
+    } # --- End of main IF ($ItemsToDisplay) ---
     else {
-        # If no items, just display the footer
-        Write-DisplayFooter -TotalFiles $TotalFiles -TotalFolders $TotalFolders -Path $TargetPath
-    }
+        # Display Footer When NO Items Exist (Conditional)
+        if ($ShowCounter -or $ShowSize) {
+                Write-DisplayFooter -TotalFiles $TotalFiles -TotalFolders $TotalFolders -Path $TargetPath -ShowSize $ShowSize -ShowCounter $ShowCounter
+        }else {
+            # Optionally, print a blank line if nothing else is shown and no border exists
+            if (-not $ShowBorder) { Write-Host "" }
+        }
+    } # --- End of ELSE (no items) ---
+
 }
 
 function Write-DisplayFooter {
     param(
         [int]$TotalFiles,
         [int]$TotalFolders,
-        [string]$Path
+        [string]$Path,
+        [Parameter(Mandatory=$false)]
+        [bool]$ShowSize = $true,
+        [Parameter(Mandatory=$false)]
+        [bool]$ShowCounter = $true
     )
-    Write-Host "" 
-    Write-Host "$TotalFiles Files, $TotalFolders Folders     " -NoNewline -ForegroundColor DarkGray
-    Write-StorageInfo -Path $Path  # Assuming this is in StorageDisplay.psm1
-    Write-Host ""
-    # $separator = "─" * ([Math]::Min([Console]::WindowWidth, 120) - 1)
-    # Write-Host $separator -ForegroundColor DarkGray
+    if ($ShowCounter -or $ShowSize) {
+        Write-Host ""
+    }
+    if ($ShowCounter) {
+        Write-Host "$TotalFiles Files, $TotalFolders Folders     " -NoNewline -ForegroundColor DarkGray
+    }
+    if ($ShowSize) {
+        Write-StorageInfo -Path $Path
+    }
+    elseif ($ShowCounter) {
+        Write-Host ""
+    }
+    if ($ShowCounter -or $ShowSize) {
+        if ($ShowCounter -and -not $ShowSize) {
+            Write-Host ""
+        }
+        elseif ($ShowSize){
+        }
+        else { 
+        }
+   }
+
+   if ($ShowCounter -and !$ShowSize) {
+     Write-Host "" 
+   }
 }
 Export-ModuleMember -Function Get-CharWidth, Get-VisualWidth, Format-ItemList, Get-FormattedRows, Write-DisplayFooter, Write-FormattedListDisplay, Get-DirectoryContents

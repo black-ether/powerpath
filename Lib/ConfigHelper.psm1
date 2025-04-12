@@ -54,7 +54,10 @@ function Get-ASDConfiguration {
                     if ($lDisp.PSObject.Properties.Name -contains 'files'       -and $null -ne $lDisp.files)       { $cDisp.files = $lDisp.files }
                     if ($lDisp.PSObject.Properties.Name -contains 'directories' -and $null -ne $lDisp.directories) { $cDisp.directories = $lDisp.directories }
                     if ($lDisp.PSObject.Properties.Name -contains 'showBorder'  -and $null -ne $lDisp.showBorder)  { $cDisp.showBorder = [bool]$lDisp.showBorder }
-
+                    if ($lDisp.PSObject.Properties.Name -contains 'showpath'    -and $null -ne $lDisp.showpath)    { $cDisp.showpath = [bool]$lDisp.showpath }       # Cast to bool
+                    if ($lDisp.PSObject.Properties.Name -contains 'showsize'    -and $null -ne $lDisp.showsize)    { $cDisp.showsize = [bool]$lDisp.showsize }       # Cast to bool
+                    if ($lDisp.PSObject.Properties.Name -contains 'counter'     -and $null -ne $lDisp.counter)     { $cDisp.counter = [bool]$lDisp.counter }          # Cast to bool
+                    
                     if ($lDisp.PSObject.Properties.Name -contains 'colors' -and $null -ne $lDisp.colors) {
                          if ($null -eq $cDisp.colors) { $cDisp.colors = $DefaultConfig.display.colors | ConvertTo-Json | ConvertFrom-Json }
                          $cColors = $cDisp.colors

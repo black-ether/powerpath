@@ -1,28 +1,20 @@
 # Module file: .\Lib\visual_utils\StorageDisplay.psm1
 
 # Internal Helper Functions
-function Get-FolderSizeCOM {
-    param(
+
+function Test-FS {
+    [CmdletBinding()]
+    [OutputType([long])]
+    param (
         [Parameter(Mandatory=$true)]
-        [ValidateScript({Test-Path -LiteralPath $_ -PathType Container})]
-        [string]$LiteralPath
+        [string]$Path
     )
-    if (-not (Test-Path -LiteralPath $Path -PathType Container -ErrorAction SilentlyContinue)) {
-        return
-    }
-    $fso = $null
-    try {
-        $fso = New-Object -ComObject Scripting.FileSystemObject
-        return $fso.GetFolder($LiteralPath).Size
-    } catch {
-        Write-Warning "Error getting folder size for '$LiteralPath': $($_.Exception.Message)"
-        return $null
-    } finally {
-        if ($null -ne $fso) {
-            try { [System.Runtime.InteropServices.Marshal]::ReleaseComObject($fso) | Out-Null } catch {}
-        }
-    }
+
+    $folderSize = (Get-ChildItem $Path -Recurse | Measure-Object -Property Length -Sum).Sum
+    return [long]$folderSize
 }
+
+
 
 function Get-FolderSizeBytes {
     param (

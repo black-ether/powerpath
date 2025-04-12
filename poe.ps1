@@ -46,7 +46,6 @@ $loaderScriptPath = Join-Path $storageDir "poe_loader.ps1"
 
 # --- Configuration Loading ---
 $configFileName = "poesettings.json"
-# Try to find the config relative to the script first, then in the current dir
 $scriptConfPath = Join-Path $PSScriptRoot ".config" $configFileName
 $currentDirConfPath = Join-Path $PWD ".config" $configFileName
 
@@ -66,7 +65,6 @@ if ($configFilePath -and (Test-Path $configFilePath)) {
         Write-Debug "Loaded configuration from: $configFilePath"
     } catch {
         Write-Warning "Error reading or parsing configuration file '$configFilePath': $_"
-        # Define default structure in case config fails to load, to prevent errors later
         $poeConfig = [PSCustomObject]@{
             ColorMode = 1
             SimpleColors = [PSCustomObject]@{ EvenRow = '30;106'; OddRow = '7;30;46' }
@@ -161,7 +159,7 @@ function Get-PoeMappings {
 $global:poeMappings = Get-PoeMappings
 if (-not (Test-Path variable:global:PoeSizeCache)) {
     Write-Debug "Initializing GLOBAL PoeSizeCache for the first time in this session."
-    $global:PoeSizeCache = @{} # Initialize ONLY if it doesn't exist globally
+    $global:PoeSizeCache = @{}
 }
 function Set-PoeGlobalVariable {
     param(
@@ -352,7 +350,7 @@ function Get-FolderSizeBytesFSO {
     try {
         $fso = New-Object -ComObject Scripting.FileSystemObject
         $folder = $fso.GetFolder($Path)
-        return $folder.Size # Return raw bytes
+        return $folder.Size
     } catch {
         Write-Warning "Error getting size for ${Path}: $($_.Exception.Message)"
         return -1 
@@ -464,14 +462,14 @@ function Format-PoeListRow {
         [Parameter(Mandatory=$true)]
         [int]$ColorMode, # 1=None, 2=Simple, 3=Advanced
 
-        [Parameter(Mandatory=$false)] # Not needed for ColorMode 3
+        [Parameter(Mandatory=$false)]
         [psobject]$ColorConfig
     )
 
     $b = "$([char]0x1b)" # ANSI Escape Sequence Begin
     $e = "$([char]0x1b)[0m" # ANSI Escape Sequence End (Reset)
 
-    # Define column widths (adjust as needed)
+    # Define column widths
     $indexWidth = 2
     $nameWidth = 10
     $sizeWidth = 9
@@ -507,9 +505,9 @@ function Format-PoeListRow {
 
             # Build the colored string segment by segment
             $formattedIndex = "$b[${c1}m{0,$indexWidth} $e"-f$Index
-            $formattedName  = "$b[${c2}m  {0,-$nameWidth}$e"-f $Name
-            $formattedSize  = "$b[${c3}m  {0,-$sizeWidth}$e" -f $Size
-            $formattedPath  = "$b[${c4}m{0,-$pathWidth}$e" -f $Path
+            $formattedName  = "$b[${c2}m {0,-$nameWidth} $e"-f $Name
+            $formattedSize  = "$b[${c3}m {0,-$sizeWidth} $e" -f $Size
+            $formattedPath  = "$b[${c4}m{0,-$pathWidth} $e" -f $Path
 
             return "$formattedIndex$formattedName$formattedSize$formattedPath" # Note: Spaces between segments are not colored by default here. Adjust if needed.
         }
@@ -614,20 +612,20 @@ switch ($Command.ToLower()) {
 
         # --- Determine Effective Color Mode ---
         # Priority: Command-line parameter -> Config file -> Default (1)
-        $effectiveColorMode = 1 # Default to 1 (Simple)
+        $effectiveColorMode = 1
         $updateConfig = $false
         
         if ($PSBoundParameters.ContainsKey('ColorMode')) {
             # Parameter was explicitly used
-            $effectiveColorMode = $ColorMode # Use parameter value for this run
+            $effectiveColorMode = $ColorMode
             Write-Debug "Using ColorMode from parameter: $effectiveColorMode"
     
             # Check if config exists and if the value needs updating
             if ($poeConfig -and $poeConfig.PSObject.Properties.Match('ColorMode').Count -gt 0) {
                 if ($poeConfig.ColorMode -ne $ColorMode) {
                      Write-Verbose "Updating ColorMode configuration setting from $($poeConfig.ColorMode) to $ColorMode."
-                     $poeConfig.ColorMode = $ColorMode # Update the config object in memory
-                     $updateConfig = $true # Mark config for saving
+                     $poeConfig.ColorMode = $ColorMode
+                     $updateConfig = $true
                 } else {
                      Write-Debug "Parameter ColorMode ($ColorMode) matches config file. No update needed."
                 }
@@ -643,9 +641,7 @@ switch ($Command.ToLower()) {
             } else {
                 Write-Warning "Invalid ColorMode '$($poeConfig.ColorMode)' in config file. Using default mode 1 for this run."
                 $effectiveColorMode = 1
-                # Optionally: Correct the invalid value in the config here if desired
-                # $poeConfig.ColorMode = 1
-                # $updateConfig = $true
+
             }
         } else {
             # Parameter not used and config value unavailable/invalid, use default
@@ -727,7 +723,7 @@ switch ($Command.ToLower()) {
                     Write-Debug "Calculating size for '$filePath'"
                     if ($item.PSIsContainer) {
                         # Folder: Use COM-based folder size calculation
-                        $folderSize = Get-FolderSize -Path $filePath # Assuming Get-FolderSize returns the formatted string
+                        $folderSize = Get-FolderSize -Path $filePath
                         $sizeStr = if ($folderSize) { $folderSize } else { "N/A" }
                     } else {
                         # File: Use .Length property and format
@@ -755,7 +751,7 @@ switch ($Command.ToLower()) {
                                           -Path $_.Path `
                                           -RowNumber $i `
                                           -ColorMode $effectiveColorMode `
-                                          -ColorConfig $poeConfig # Pass the whole config object
+                                          -ColorConfig $poeConfig
 
             Write-Host $rowString
             # --- End Format and Output ---

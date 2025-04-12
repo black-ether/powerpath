@@ -59,8 +59,9 @@ param(
 )
 
 function Show-Help {
+    Write-Host ""
     Write-Host @"
-$([char]0x1b)[1;7;92m DSA - Directory Tree view with high customization$([char]0x1b)[0m
+$([char]0x1b)[1;37;44m DSA - Directory Tree view with high customization$([char]0x1b)[0m
 ===========================================
 $([char]0x1b)[1;92mDESCRIPTION:$([char]0x1b)[0m
     Displays a tree view of the directory structure with various customization options. 

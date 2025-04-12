@@ -1,8 +1,8 @@
 {
-  "ColorMode": 3,
+  "ColorMode": 2,
   "SimpleColors": {
     "EvenRow": "30;106",
-    "OddRow": "7;30;46"
+    "OddRow": "30;46;7"
   },
   "AdvancedColors": {
     "EvenRow": {

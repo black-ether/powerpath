@@ -32,8 +32,11 @@ $defaultConfig = [PSCustomObject]@{
     display = [PSCustomObject]@{
         files       = 1
         directories = 1
-        showBorder  = $true # Default for showing border
-        colors      = [PSCustomObject]@{ # Default colors
+        showBorder  = $true
+        showpath     = $true
+        showsize     = $true
+        counter      = $true
+        colors      = [PSCustomObject]@{ 
             border = "Blue"
             index  = "DarkYellow"
             folder = "Gray"          
@@ -161,8 +164,10 @@ if ($targetPath) {
     $totalFiles = $directoryData.TotalFiles
     $totalFolders = $directoryData.TotalFolders
 
-    Write-Host $targetPath -ForegroundColor DarkGray
-    Write-Host ""
+    if ($config.display.showpath) {
+        Write-Host $targetPath -ForegroundColor DarkGray
+        Write-Host ""
+    }
 
     # Update the SINGLE global cache and set the SOURCE <--- MODIFIED SECTION
     $indexCounter = 0
@@ -190,5 +195,7 @@ if ($targetPath) {
                             -IndexColor $config.display.colors.index `
                             -FolderColor $config.display.colors.folder `
                             -FileColor $config.display.colors.file `
-                            -ShowBorder $config.display.showBorder
+                            -ShowBorder $config.display.showBorder `
+                            -ShowSize $config.display.showsize `
+                            -ShowCounter $config.display.counter
 }
