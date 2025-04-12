@@ -252,8 +252,23 @@ function Invoke-TreeRecursion {
         $prefix = if ($isLastItem) { "└── " } else { "├── " }
         $coloredPrefix = "$($LocalColorSettings['line'])$prefix$localAnsiReset"
         $indexPart = ""; if ($null -ne $IndexCounterRef) {
-            $indexPart = "$($LocalColorSettings['indexB'])[$($LocalColorSettings['indexN'])$($IndexCounterRef.Value)$localAnsiReset$($LocalColorSettings['indexB'])]$localAnsiReset "
-            Set-Variable -Name ($IndexCounterRef.Value) -Value $item.FullName -Scope Global -Force
+            $currentIndex = $IndexCounterRef.Value
+            $globalVarPath = "Variable:\Global:$currentIndex" # Path for Test-Path
+            # Format the index display string regardless
+            $indexDisplay = "$($LocalColorSettings['indexB'])[$($LocalColorSettings['indexN'])$currentIndex$localAnsiReset$($LocalColorSettings['indexB'])]$localAnsiReset "
+   
+            # Check if the global variable already exists
+            if (Test-Path -Path $globalVarPath) {
+                # It exists - print warning and don't set variable
+                 $warningMessage = "Index [$currentIndex]: Global variable '$currentIndex' already exists. Skipping assignment for item: '$($item.FullName)'"
+                 $Script:IndexConflictWarnings.Add($warningMessage)
+                $indexPart = $indexDisplay # Still show the number in the output
+            } else {
+                # It doesn't exist - create the global variable
+                Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force
+                $indexPart = $indexDisplay # Set the display string
+            }
+            # Increment the counter for the next item in sequence
             $IndexCounterRef.Value++
         }
 
@@ -361,6 +376,8 @@ $Script:displayedFolders = 0
 $Script:displayedFiles = 0
 $displayedFoldersRef = [ref]$Script:displayedFolders
 $displayedFilesRef = [ref]$Script:displayedFiles
+$Script:IndexConflictWarnings = [System.Collections.Generic.List[string]]::new()
+
 
 # 6. Print Root Path
 if ($ShowPathInfo.IsPresent) {
@@ -392,8 +409,23 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
     $prefix = if ($isLastItem) { "└── " } else { "├── " }
     $coloredPrefix = "$($ColorSettings['line'])$prefix$AnsiReset"
     $indexPart = ""; if ($null -ne $indexRef) {
-        $indexPart = "$($ColorSettings['indexB'])[$($ColorSettings['indexN'])$($indexRef.Value)$AnsiReset$($ColorSettings['indexB'])]$localAnsiReset "
-        Set-Variable -Name ($indexRef.Value) -Value $item.FullName -Scope Global -Force
+        $currentIndex = $indexRef.Value
+        $globalVarPath = "Variable:\Global:$currentIndex" # Path for Test-Path
+        # Format the index display string regardless (Using $AnsiReset for main scope)
+        $indexDisplay = "$($ColorSettings['indexB'])[$($ColorSettings['indexN'])$currentIndex$AnsiReset$($ColorSettings['indexB'])]$AnsiReset "
+   
+        # Check if the global variable already exists
+        if (Test-Path -Path $globalVarPath) {
+            # It exists - print warning and don't set variable
+            $warningMessage = "Index [$currentIndex]: Global variable '$currentIndex' already exists. Skipping assignment for item: '$($item.FullName)'"
+            $Script:IndexConflictWarnings.Add($warningMessage)
+            $indexPart = $indexDisplay # Still show the number in the output
+        } else {
+            # It doesn't exist - create the global variable
+            Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force
+            $indexPart = $indexDisplay # Set the display string
+        }
+        # Increment the counter for the next item in sequence
         $indexRef.Value++
     }
 
@@ -508,5 +540,11 @@ if ($ShowPathInfo.IsPresent) {
 
     } catch {
         Write-Warning "Could not retrieve full directory statistics for info block: $($_.Exception.Message)"
+    }
+}
+
+if ($Script:IndexConflictWarnings.Count -gt 0) {
+    foreach ($warning in $Script:IndexConflictWarnings) {
+        Write-Warning $warning
     }
 }
