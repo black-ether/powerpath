@@ -792,16 +792,24 @@ switch ($Command.ToLower()) {
         if ($Index -gt $mappings.Count) { Write-Error "Index out of range"; List contains $($mappings.Count) items. break }
         
         $mappingToRemove = $mappings | Where-Object { $_.Index -eq $Index } | Select-Object -First 1
-        
+        if ($null -eq $mappingToRemove) { Write-Error "Could not find mapping for index $Index."; break } # Safety check
+
         try {
             $remainingMappings = $mappings | Where-Object { $_.Index -ne $Index }
-
+            $varNameToRemove = $mappingToRemove.VariableInfo.Name
+            $pathAssociated = $mappingToRemove.Path
+            $existingVar = Get-Variable -Scope Global -Name $varNameToRemove -ErrorAction SilentlyContinue
+            if ($null -ne $existingVar -and $existingVar.Value -eq $pathAssociated) {
+                Write-Debug "Removing global variable '$varNameToRemove' as it exists and holds the expected path '$pathAssociated'."
+                Remove-Variable -Scope Global -Name $varNameToRemove -Force -ErrorAction SilentlyContinue
+            } else {
+                Write-Debug "Skipping removal of global variable '$varNameToRemove' (doesn't exist or holds unexpected value: '$($existingVar.Value)')"
+            }
             $varName = $mappingToRemove.CustomName
             if ([string]::IsNullOrWhiteSpace($varName)) {
                 $varName = Split-Path -Path $mappingToRemove.Path -Leaf
             }
             $varNameSanitized = $varName -replace '[^\w]', '_'
-            Remove-Variable -Name $varNameSanitized -Scope Global -ErrorAction SilentlyContinue
             
             # Reindex the remaining entries
             $reindexedMappings = [System.Collections.Generic.List[object]]::new()
@@ -889,11 +897,21 @@ switch ($Command.ToLower()) {
         if ($conflictingMapping) { Write-Error "Name conflict"; break }
 
         try {
-            # Store old variable name before modification
+            # Check Value Before Removal
             $oldMapping = $mappings | Where-Object { $_.Index -eq $Index } | Select-Object -First 1
+            if ($null -eq $oldMapping) { Write-Error "Could not find mapping for index $Index."; break } # Safety check
             $oldVarName = $oldMapping.VariableInfo.Name
+            $oldPath = $oldMapping.Path # Get the path associated with the old mapping
 
-            Remove-Variable -Scope Global -Name $oldVarName -ErrorAction SilentlyContinue
+            # Check if the old variable exists AND holds the expected path
+            $varToRemove = Get-Variable -Scope Global -Name $oldVarName -ErrorAction SilentlyContinue
+            if ($null -ne $varToRemove -and $varToRemove.Value -eq $oldPath) {
+                Write-Debug "Removing global variable '$oldVarName' as it exists and holds the expected path '$oldPath'."
+                Remove-Variable -Scope Global -Name $oldVarName -Force -ErrorAction SilentlyContinue # Use -Force here too for consistency
+            } else {
+                # Variable doesn't exist, or it exists but holds a DIFFERENT value (like 123)
+                Write-Debug "Skipping removal of global variable '$oldVarName' (doesn't exist or holds unexpected value: '$($varToRemove.Value)')"
+            }
 
             # Update mappings with new name
             $updatedData = [System.Collections.Generic.List[PSCustomObject]]::new()

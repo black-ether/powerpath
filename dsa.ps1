@@ -210,6 +210,8 @@ if ($PSBoundParameters.ContainsKey('Color')) {
     if ($colorsWereChanged) { Write-Verbose "Saving updated colors."; Save-DSAColorSettings -Settings $ColorSettings }
 }
 
+# --- Define a unique marker for variables created by dsa ---
+$Script:DSAVariableMarker = "DSAVariable"
 
 # --- UPDATED Internal Recursive Function ---
 function Invoke-TreeRecursion {
@@ -253,19 +255,27 @@ function Invoke-TreeRecursion {
         $coloredPrefix = "$($LocalColorSettings['line'])$prefix$localAnsiReset"
         $indexPart = ""; if ($null -ne $IndexCounterRef) {
             $currentIndex = $IndexCounterRef.Value
-            $globalVarPath = "Variable:\Global:$currentIndex" # Path for Test-Path
             # Format the index display string regardless
             $indexDisplay = "$($LocalColorSettings['indexB'])[$($LocalColorSettings['indexN'])$currentIndex$localAnsiReset$($LocalColorSettings['indexB'])]$localAnsiReset "
    
+            $existingVar = Get-Variable -Name $currentIndex -Scope Global -ErrorAction SilentlyContinue
+
             # Check if the global variable already exists
-            if (Test-Path -Path $globalVarPath) {
-                # It exists - print warning and don't set variable
-                 $warningMessage = "Index [$currentIndex]: Global variable '$currentIndex' already exists. Skipping assignment for item: '$($item.FullName)'"
-                 $Script:IndexConflictWarnings.Add($warningMessage)
-                $indexPart = $indexDisplay # Still show the number in the output
+            if ($null -ne $existingVar) {
+                # Variable exists, check if it's ours
+                if ($existingVar.Description -eq $Script:DSAVariableMarker) {
+                    # It's ours - safe to overwrite (or just update if needed, Force handles overwrite)
+                    Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker
+                    $indexPart = $indexDisplay
+                } else {
+                    # It exists but isn't ours - issue warning and skip
+                    $warningMessage = "Index [$currentIndex]: Global variable '$currentIndex' already exists (and was NOT created by this script). Skipping assignment for item: '$($item.FullName)'"
+                    $Script:IndexConflictWarnings.Add($warningMessage)
+                    $indexPart = $indexDisplay # Still show the number in the output
+                }
             } else {
-                # It doesn't exist - create the global variable
-                Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force
+                # It doesn't exist - create the global variable with the description
+                Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker
                 $indexPart = $indexDisplay # Set the display string
             }
             # Increment the counter for the next item in sequence
@@ -410,19 +420,26 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
     $coloredPrefix = "$($ColorSettings['line'])$prefix$AnsiReset"
     $indexPart = ""; if ($null -ne $indexRef) {
         $currentIndex = $indexRef.Value
-        $globalVarPath = "Variable:\Global:$currentIndex" # Path for Test-Path
         # Format the index display string regardless (Using $AnsiReset for main scope)
         $indexDisplay = "$($ColorSettings['indexB'])[$($ColorSettings['indexN'])$currentIndex$AnsiReset$($ColorSettings['indexB'])]$AnsiReset "
-   
+        $existingVar = Get-Variable -Name $currentIndex -Scope Global -ErrorAction SilentlyContinue
+
         # Check if the global variable already exists
-        if (Test-Path -Path $globalVarPath) {
-            # It exists - print warning and don't set variable
-            $warningMessage = "Index [$currentIndex]: Global variable '$currentIndex' already exists. Skipping assignment for item: '$($item.FullName)'"
-            $Script:IndexConflictWarnings.Add($warningMessage)
-            $indexPart = $indexDisplay # Still show the number in the output
+        if ($null -ne $existingVar) {
+            # Variable exists, check if it's ours
+            if ($existingVar.Description -eq $Script:DSAVariableMarker) {
+                # It's ours - safe to overwrite
+                Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker
+                $indexPart = $indexDisplay
+            } else {
+                # It exists but isn't ours - issue warning and skip
+                $warningMessage = "Index [$currentIndex]: Global variable '$currentIndex' already exists (and was NOT created by this script). Skipping assignment for item: '$($item.FullName)'"
+                $Script:IndexConflictWarnings.Add($warningMessage)
+                $indexPart = $indexDisplay # Still show the number in the output
+            }
         } else {
-            # It doesn't exist - create the global variable
-            Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force
+            # It doesn't exist - create the global variable with the description
+            Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker
             $indexPart = $indexDisplay # Set the display string
         }
         # Increment the counter for the next item in sequence
