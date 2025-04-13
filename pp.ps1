@@ -35,17 +35,14 @@ param(
 if ($Command -eq 'ls') {
     $Command = 'List'
 }
-Write-Debug "=== PARAMETER SET DEBUGGING ==="
-Write-Debug "Selected ParameterSet: [$($PSCmdlet.ParameterSetName)]"
-Write-Debug "Bound Parameters: $($PSBoundParameters | ConvertTo-Json -Compress)"
 
 Set-Variable -Name 'appName' -Value 'PowerPath' -Option ReadOnly -Description 'Application name used for file naming and messages'
 $storageDir = $PSScriptRoot
-$dataFile = Join-Path $storageDir "powerpath_paths.csv"
-$loaderScriptPath = Join-Path $storageDir "powerpath_loader.ps1"
+$dataFile = Join-Path $storageDir "pp_list.csv"
+$loaderScriptPath = Join-Path $storageDir "pp_loader.ps1"
 
 # --- Configuration Loading ---
-$configFileName = "powerpath_settings.json"
+$configFileName = "pp_settings.json"
 $scriptConfPath = Join-Path $PSScriptRoot ".config" $configFileName
 $currentDirConfPath = Join-Path $PWD ".config" $configFileName
 
@@ -214,7 +211,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 $powerpathStorageDir = $PSScriptRoot
 
 # Process all CSV files including groups
-$csvFiles = Get-ChildItem -Path $powerpathStorageDir -Filter "powerpath_paths*.csv" | Sort-Object Name
+$csvFiles = Get-ChildItem -Path $powerpathStorageDir -Filter "pp_list*.csv" | Sort-Object Name
 foreach ($csvFile in $csvFiles) {
     $powerpathDataFile = $csvFile.FullName
     if (Test-Path $powerpathDataFile) {
@@ -410,18 +407,18 @@ if ($Command -in 'add', 'add2', 'remove', 'rename', 'help') {
     Update-PowerPathLoaderScript
 }
 function Update-MasterList {
-    $masterFile = Join-Path $storageDir "powerpath_masterpaths.csv"
+    $masterFile = Join-Path $storageDir "pp_masterlist.csv"
     
-    $groupData = Get-ChildItem -Path $storageDir -Filter "powerpath_paths*.csv" | 
+    $groupData = Get-ChildItem -Path $storageDir -Filter "pp_list*.csv" | 
         Where-Object { 
-            $_.Name -ne 'powerpath_masterpaths.csv' -and 
-            ($_.Name -eq 'powerpath_paths.csv' -or $_.Name -like 'powerpath_paths_*') 
+            $_.Name -ne 'pp_masterlist.csv' -and 
+            ($_.Name -eq 'pp_list.csv' -or $_.Name -like 'pp_list_*') 
         } |
         ForEach-Object {
-            if ($_.Name -eq 'powerpath_paths.csv') {
+            if ($_.Name -eq 'pp_list.csv') {
                 $groupName = 'default'
             } else {
-                $groupName = $_.BaseName.Substring("powerpath_paths_".Length)
+                $groupName = $_.BaseName.Substring("pp_list_".Length)
             }
 
             $mappings = Get-PowerPathMappings -FilePath $_.FullName
@@ -519,7 +516,7 @@ switch ($Command.ToLower()) {
         Write-Debug "=== ADD COMMAND DEBUG ==="
         Write-Debug "Path: [$Path]"
         Write-Debug "Group: [$Group] (Exists: $($PSBoundParameters.ContainsKey('Group')))"
-        Write-Debug "Target Data File: [$(if ($Group) { "powerpath_paths_$Group.csv" } else { $dataFile })]"
+        Write-Debug "Target Data File: [$(if ($Group) { "pp_list_$Group.csv" } else { $dataFile })]"
         try {
             $resolvedPath = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
             if (-not (Test-Path -LiteralPath $resolvedPath)) {
@@ -541,7 +538,7 @@ switch ($Command.ToLower()) {
         }
         
         if ($PSBoundParameters.ContainsKey('Group')) {
-            $targetDataFile = Join-Path $storageDir "powerpath_paths_$($Group.ToLower()).csv"
+            $targetDataFile = Join-Path $storageDir "pp_list_$($Group.ToLower()).csv"
             $mappings = [System.Collections.Generic.List[object]]@(Get-PowerPathMappings -FilePath $targetDataFile)
         } else {
             $targetDataFile = $dataFile
@@ -604,7 +601,7 @@ switch ($Command.ToLower()) {
         Write-Debug "All: [$All]"
 
         $targetDataFile = if ($Group) {
-            Join-Path $storageDir "powerpath_paths_$($Group.ToLower()).csv"
+            Join-Path $storageDir "pp_list_$($Group.ToLower()).csv"
         } else {
             $dataFile
         }
@@ -665,7 +662,7 @@ switch ($Command.ToLower()) {
         }
 
         $targetDataFile = if ($Group) {
-            Join-Path $storageDir "powerpath_paths_$($Group.ToLower()).csv"
+            Join-Path $storageDir "pp_list_$($Group.ToLower()).csv"
         } else {
             $dataFile
         }
@@ -830,7 +827,7 @@ switch ($Command.ToLower()) {
             # --- Cache Invalidation ---
             # Determine group key based on the file that was modified
             $groupNameForInvalidation = if ($targetDataFile -ne $dataFile) {
-                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'powerpath_paths_'
+                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_'
             } else { 'default' }
             if ($global:PowerPathSizeCache.ContainsKey($groupNameForInvalidation)) {
                 Write-Debug "Invalidating size cache for group '$groupNameForInvalidation' due to remove operation."
@@ -853,7 +850,7 @@ switch ($Command.ToLower()) {
             }
 
             $groupName = if ($targetDataFile -ne $dataFile) { 
-                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'powerpath_paths_','' 
+                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_','' 
             }
             Write-Host "Removed index $Index from $(if ($groupName) { "group '$groupName'" } else { 'default list' })"
         } catch {
@@ -937,7 +934,7 @@ switch ($Command.ToLower()) {
             # --- Cache Invalidation ---
             # Determine group key based on the file that was modified
             $groupNameForInvalidation = if ($targetDataFile -ne $dataFile) {
-                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'powerpath_paths_'
+                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_'
             } else { 'default' }
             if ($global:PowerPathSizeCache.ContainsKey($groupNameForInvalidation)) {
                 Write-Debug "Invalidating size cache for group '$groupNameForInvalidation' due to rename operation."
@@ -964,7 +961,7 @@ switch ($Command.ToLower()) {
 
             # Output success message
             $groupName = if ($targetDataFile -ne $dataFile) { 
-                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'powerpath_paths_','' 
+                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_','' 
             }
             Write-Host "Renamed index $Index to '$NewName' in $(if ($groupName) { "group '$groupName'" } else { 'default list' })"
         } catch {

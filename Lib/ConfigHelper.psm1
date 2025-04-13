@@ -18,7 +18,7 @@ function Get-ASDConfiguration {
     )
 
     # --- Logic moved from asd.ps1 ---
-    $configPath = Join-Path $ScriptRoot ".config\settings.json"
+    $configPath = Join-Path $ScriptRoot ".config\asd_settings.json"
     $configDir = Split-Path $configPath -Parent
 
     # Ensure config directory exists
@@ -113,7 +113,7 @@ function Save-ASDConfiguration {
         [System.Management.Automation.PSObject]$Configuration # The config object to save
     )
 
-    $configPath = Join-Path $ScriptRoot ".config\settings.json"
+    $configPath = Join-Path $ScriptRoot ".config\asd_settings.json"
     $configDir = Split-Path $configPath -Parent
 
     # Ensure directory exists (belt-and-braces check)

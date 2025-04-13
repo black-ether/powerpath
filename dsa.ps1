@@ -59,60 +59,71 @@ param(
 )
 
 function Show-Help {
+    $b="$([char]0x1b)"
+    $e="$([char]0x1b)[0m"
+    $h1="1;92m"
+    $h2="1;96m"
     Write-Host ""
     Write-Host @"
-$([char]0x1b)[1;37;44m DSA - Directory Tree view with high customization$([char]0x1b)[0m
+$b[1;37;44m DSA - Directory Tree view with high customization$e
 ===========================================
-$([char]0x1b)[1;92mDESCRIPTION:$([char]0x1b)[0m
+$b[${h1}DESCRIPTION:$e
     Displays a tree view of the directory structure with various customization options. 
     Supports color customization, file/folder filtering, and summary statistics.
 
-$([char]0x1b)[1;92mPARAMETERS$([char]0x1b)[0m:
-    $([char]0x1b)[1;96m-All, -a$([char]0x1b)[0m                     Show hidden items
-    $([char]0x1b)[1;96m-Level, -l <num>$([char]0x1b)[0m             Depth limit (0=limit to root folder)
-    $([char]0x1b)[1;96m-DirectoryOnly, -d$([char]0x1b)[0m           Hide files
-    $([char]0x1b)[1;96m-Index, -i$([char]0x1b)[0m                   Show index numbers and generate global variable for quick access
-    $([char]0x1b)[1;96m-ShowPathInfo, -n$([char]0x1b)[0m            Show summary stats 
+$b[${h1}PARAMETERS$e
+    $b[${h2}-All, -a$e                     Show hidden items
+    $b[${h2}-Level, -l <num>$e             Depth limit (0=limit to root folder)
+    $b[${h2}-DirectoryOnly, -d$e           Hide files
+    $b[${h2}-Index, -i$e                   Show index numbers and generate global variable for quick access
+    $b[${h2}-ShowPathInfo, -n$e            Show summary stats 
                                  (current path, total files/folders,size, excluded files)
-    $([char]0x1b)[1;96m-ShowSize, -s$([char]0x1b)[0m                Show file sizes
-    $([char]0x1b)[1;96m-ShowFolderFileCount, -f$([char]0x1b)[0m     Show file counts in folders
-    $([char]0x1b)[1;96m-Exclude, -e <ext>$([char]0x1b)[0m           Exclude file extensions (comma-separated)
-    $([char]0x1b)[1;96m-Color <element code>$([char]0x1b)[0m        Customize colors with PowerShell-escaped color code
-                         ($([char]0x1b)[31m`$([char]0x1b)[31m$([char]0x1b)[0m for red, `$([char]0x1b)[0m for reset)
-    $([char]0x1b)[1;96m-ResetColors$([char]0x1b)[0m                 Reset to default colors
-    $([char]0x1b)[1;96m-Path <path> (optional)$([char]0x1b)[0m      Directory Path (default: current directory)
-    $([char]0x1b)[1;96m-Help, -h$([char]0x1b)[0m                    Show this help message
+    $b[${h2}-ShowSize, -s$e                Show file sizes
+    $b[${h2}-ShowFolderFileCount, -f$e     Show file counts in folders
+    $b[${h2}-Exclude, -e <ext>$e           Exclude file extensions (comma-separated)
+    $b[${h2}-Color <element code>$e        Customize colors with PowerShell-escaped color code
+                         ($b[31m`$b[31m$e for red, `$e for reset)
+    $b[${h2}-ResetColors$e                 Reset to default colors
+    $b[${h2}-Path <path> (optional)$e      Directory Path (default: current directory)
+    $b[${h2}-Help, -h$e                    Show this help message
 ===========================================
-$([char]0x1b)[1;92mConfigirable Color Elements:$([char]0x1b)[0m
-    $([char]0x1b)[1;96mindexB (index brackets), indexN(index numbers), line, 
-    path, folderM(root level folder), folderS(sub-folders), file$([char]0x1b)[0m
+$b[${h1}Configirable Color Elements:$e
+    $b[${h2}indexB (index brackets), indexN(index numbers), line, 
+    meta, folderM(root level folder), folderS(sub-folders), file$e
     
     Examples:
-    dsa -c @('file', $([char]0x1b)[32m"`$([char]0x1b)[32m"$([char]0x1b)[0m) # set file color to green
-    dsa -c @('folderM', $([char]0x1b)[34m"`$([char]0x1b)[1;34m"$([char]0x1b)[0m) # set folderM color to bold blue
+    dsa -c @('file', $b[32m"`$b[32m"$e) # set file color to green
+    dsa -c @('folderM', $b[34m"`$b[1;34m"$e) # set folderM color to bold blue
     dsa -r # reset colors to default
 
     See more information on the official github page.
 ===========================================
-$([char]0x1b)[1;92mEXAMPLES:$([char]0x1b)[0m
+$b[${h1}EXAMPLES:$e
     dsa -a -l 3 -d -s -n -e txt,lib 
 
-$([char]0x1b)[1;92mCONFIG:$([char]0x1b)[0m
+$b[${h1}CONFIG:$e
     Colors saved to: $(Get-DSAColorConfigPath)
 "@
 }
 # --- Helper Functions ---
 function Get-DSAColorConfigPath {
-    $configDirBase = if ($env:OS -eq 'Windows_NT') {
-        $localAppData = $env:LOCALAPPDATA
-        if (-not [string]::IsNullOrEmpty($localAppData) -and (Test-Path $localAppData)) { Join-Path $localAppData 'dsa_script' }
-        else { Join-Path $env:APPDATA 'dsa_script' }
-    } else { Join-Path $env:HOME '.config/dsa_script' }
-    if (-not (Test-Path $configDirBase)) {
-        try { New-Item -Path $configDirBase -ItemType Directory -Force -ErrorAction Stop | Out-Null }
-        catch { Write-Warning "Could not create config dir: $configDirBase. $($_.Exception.Message)"; return $null }
+    # Determine the script's root directory
+    $scriptRoot = $PSScriptRoot
+    if (-not $scriptRoot) {
+        $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Definition
     }
-    return (Join-Path $configDirBase 'dsa_colors.psd1')
+    $configDirBase = Join-Path $scriptRoot '.config'
+    # Ensure the config directory exists
+    if (-not (Test-Path $configDirBase)) {
+        try {
+            New-Item -Path $configDirBase -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        } catch {
+            Write-Warning "Could not create config dir: $configDirBase. $($_.Exception.Message)"
+            return $null
+        }
+    }
+    # Return the full path to the config file
+    return Join-Path $configDirBase 'dsa_colors.psd1'
 }
 function Load-DSAColorSettings {
     param([hashtable]$DefaultSettings)
@@ -170,14 +181,15 @@ if ($PSCmdlet.ParameterSetName -eq 'Help') {
 $AnsiReset = "$([char]0x1b)[0m"
 
 # --- Default Color Settings ---
+$b="$([char]0x1b)"
 $DefaultColors = @{
-    indexN  = "$([char]0x1b)[1;37m" # Index numbers, Bright White (Bold)
-    indexB  = "$([char]0x1b)[90m" # Index brackets, Dark Gray
-    line    = "$([char]0x1b)[90m"
-    path = "$([char]0x1b)[90m" # Dark Gray (Also used for size/folder count)
-    folderM = "$([char]0x1b)[1;93m" # Bright Yellow (Bold)
-    folderS = "$([char]0x1b)[33m" # Yellow
-    file    = "$([char]0x1b)[37m" # White (Default/Gray)
+    indexN  = "$b[1;37m" # Index numbers, Bright White (Bold)
+    indexB  = "$b[90m" # Index brackets, Dark Gray
+    line    = "$b[90m"
+    meta = "$b[90m" # Dark Gray (Also used for size/folder count)
+    folderM = "$b[1;93m" # Bright Yellow (Bold)
+    folderS = "$b[33m" # Yellow
+    file    = "$b[37m" # White (Default/Gray)
 }
 
 # --- Load or Initialize Color Settings ---
@@ -297,7 +309,7 @@ function Invoke-TreeRecursion {
                 $dirsCount = (Get-ChildItem @countParams -Directory).Count
 
                 # Format the output string
-                $folderCountPart = " $($LocalColorSettings['path'])[$($filesCount)/$($dirsCount) | F/D]$localAnsiReset"
+                $folderCountPart = " $($LocalColorSettings['meta'])[$($filesCount)/$($dirsCount) | F/D]$localAnsiReset"
             }
             # --- Print folder name + optional count ---
             $folderSizePart = ""
@@ -308,7 +320,7 @@ function Invoke-TreeRecursion {
                     if ($null -eq $folderSize) { $folderSize = 0 } # Handle empty/inaccessible
                     $formattedFolderSize = Format-Bytes $folderSize -Concise
                     # --- Conditional Color ---
-                    $sizeColor = if ($folderSize -ge 1GB) { "$([char]0x1b)[1;90m" } else { $LocalColorSettings['path'] }
+                    $sizeColor = if ($folderSize -ge 1GB) { "$([char]0x1b)[1;90m" } else { $LocalColorSettings['meta'] }
                     $folderSizePart = " $sizeColor$formattedFolderSize$localAnsiReset"
                 } catch {
                     Write-Verbose "Could not calculate size for '$($item.FullName)': $($_.Exception.Message)"
@@ -344,7 +356,7 @@ function Invoke-TreeRecursion {
                 $namePart = "$($LocalColorSettings['file'])$($item.Name)$localAnsiReset"
                 $sizePart = ""; if ($ShowSizeParam) {
                     $formattedSize = Format-Bytes $item.Length -Concise
-                    $sizeColor = if ($item.Length -ge 1GB) { "$([char]0x1b)[1;90m" } else { $LocalColorSettings['path'] }
+                    $sizeColor = if ($item.Length -ge 1GB) { "$([char]0x1b)[1;90m" } else { $LocalColorSettings['meta'] }
                     $sizePart = " $sizeColor$formattedSize$localAnsiReset"
                 }
                 Write-Host "$indent$coloredPrefix$indexPart$namePart$sizePart" # Print file
@@ -392,7 +404,7 @@ $Script:IndexConflictWarnings = [System.Collections.Generic.List[string]]::new()
 # 6. Print Root Path
 if ($ShowPathInfo.IsPresent) {
      Write-Host ""
-     Write-Host " $($ColorSettings['path'])$BasePath$($AnsiReset)"
+     Write-Host " $($ColorSettings['meta'])$BasePath$($AnsiReset)"
 }
 
 # 7. Get Top-Level Items
@@ -461,7 +473,7 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
         $dirsCount = (Get-ChildItem @countParams -Directory).Count
 
         # Format the output string
-        $folderCountPart = " $($ColorSettings['path'])[$($filesCount)/$($dirsCount) | F/D]$AnsiReset"
+        $folderCountPart = " $($ColorSettings['meta'])[$($filesCount)/$($dirsCount) | F/D]$AnsiReset"
     }
         # --- Print top-level folder name + optional count ---
         $folderSizePart = ""
@@ -472,7 +484,7 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
                 if ($null -eq $folderSize) { $folderSize = 0 } # Handle empty/inaccessible
                 $formattedFolderSize = Format-Bytes $folderSize -Concise
                 # --- Conditional Color ---
-                $sizeColor = if ($folderSize -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['path'] }
+                $sizeColor = if ($folderSize -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['meta'] }
                 $folderSizePart = " $sizeColor$formattedFolderSize$AnsiReset"
             } catch {
                  Write-Verbose "Could not calculate size for '$($item.FullName)': $($_.Exception.Message)"
@@ -507,7 +519,7 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
             $namePart = "$($ColorSettings['file'])$($item.Name)$AnsiReset"
             $sizePart = ""; if ($ShowSize.IsPresent) {
                  $formattedSize = Format-Bytes $item.Length -Concise
-                 $sizeColor = if ($item.Length -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['path'] }
+                 $sizeColor = if ($item.Length -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['meta'] }
                  $sizePart = " $sizeColor$formattedSize$AnsiReset"
             }
             Write-Host "$coloredPrefix$indexPart$namePart$sizePart" # Print top-level file
@@ -546,7 +558,7 @@ if ($ShowPathInfo.IsPresent) {
 
         # Format and Print Info Block
         $separator = "$($ColorSettings['line'])-----------$($AnsiReset)"
-        $infoColor = $ColorSettings['path']
+        $infoColor = $ColorSettings['meta']
         $line1 = "$infoColor`[ Folders $($Script:displayedFolders)/$totalFolders ]$($AnsiReset)"
         $line1 += "  $infoColor`[ Files $($Script:displayedFiles)/$totalFiles ]$($AnsiReset)"
         $line1 += "  $infoColor`[ Size : $formattedTotalSize ]$($AnsiReset)"

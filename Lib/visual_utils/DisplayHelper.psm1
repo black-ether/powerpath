@@ -126,7 +126,7 @@ function Get-DirectoryContents {
              # Group directories first, then sort by extension/name
 
              $sortParams = @(
-                 @{ Expression = { -not $_.PSIsContainer }; Ascending = $true }, # Files (false) before Folders (true) is default, use -not to reverse
+                 @{ Expression = { -not $_.PSIsContainer }; Descending = $true }, # Files (false) before Folders (true) is default, use -not to reverse
                  @{ Expression = { $_.PSIsContainer }; Ascending = $true }, # Folders first (true before false)
                  @{ Expression = { if ($_.PSIsContainer) { 1 } else { $_.Extension } }; Ascending = $true }, # Sort folders together (using 1), then by extension
                  @{ Expression = { $_.Name }; Ascending = $true } # Then by name
@@ -136,7 +136,7 @@ function Get-DirectoryContents {
         } else { # 'name' or default
              # Group directories first, then sort by name
              $sortParams = @(
-                 @{ Expression = { $_.PSIsContainer }; Ascending = $true }, # Folders first
+                 @{ Expression = { $_.PSIsContainer }; Descending = $true }, # Folders first
                  @{ Expression = { $_.Name }; Ascending = $true } # Then by name
              )
              $itemsToDisplay = $filteredItems | Sort-Object $sortParams
@@ -144,7 +144,7 @@ function Get-DirectoryContents {
 
         # Apply sorting if not handled by specific cases ('t' or 'name' above)
         if ($SortBy -ne 't' -and $SortBy -ne 'name') {
-             $itemsToDisplay = $filteredItems | Sort-Object @sortParams
+             $itemsToDisplay = $filteredItems | Sort-Object @{ Expression = { $_.PSIsContainer }; Descending = $true }, $sortParams
         }
 
 

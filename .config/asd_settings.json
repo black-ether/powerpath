@@ -1,0 +1,16 @@
+{
+  "display": {
+    "files": 1,
+    "directories": 1,
+    "showBorder": true,
+    "showpath": true,
+    "showsize": true,
+    "counter": true,
+    "colors": {
+      "border": "Blue",
+      "index": "DarkYellow",
+      "folder": "Gray",
+      "file": "Cyan"
+    }
+  }
+}
