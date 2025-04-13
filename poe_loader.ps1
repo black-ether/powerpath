@@ -1,14 +1,14 @@
-# POE Loader Script - Automatically generated/updated by poe.ps1
+# POWERPATH Loader Script - Automatically generated/updated by powerpath.ps1
 $ErrorActionPreference = 'SilentlyContinue'
-$poeStorageDir = $PSScriptRoot
+$powerpathStorageDir = $PSScriptRoot
 
 # Process all CSV files including groups
-$csvFiles = Get-ChildItem -Path $poeStorageDir -Filter "poe_paths*.csv" | Sort-Object Name
+$csvFiles = Get-ChildItem -Path $powerpathStorageDir -Filter "powerpath_paths*.csv" | Sort-Object Name
 foreach ($csvFile in $csvFiles) {
-    $poeDataFile = $csvFile.FullName
-    if (Test-Path $poeDataFile) {
+    $powerpathDataFile = $csvFile.FullName
+    if (Test-Path $powerpathDataFile) {
         try {
-            $fileContent = Get-Content $poeDataFile -Raw -ErrorAction SilentlyContinue
+            $fileContent = Get-Content $powerpathDataFile -Raw -ErrorAction SilentlyContinue
             if (-not [string]::IsNullOrWhiteSpace($fileContent)) {
                 $csvData = $fileContent | ConvertFrom-Csv -ErrorAction Stop
                 if ($null -ne $csvData) {
@@ -17,8 +17,8 @@ foreach ($csvFile in $csvFiles) {
                         if ($row.PSObject.Properties.Name -contains 'Path' -and -not [string]::IsNullOrWhiteSpace($row.Path)) {
                             $index = if ($row.PSObject.Properties.Name -contains 'Index') { $row.Index } else { $i }
                             $customNameValue = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
-                            $resolvedVarName = Get-PoeVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
-                            Set-PoeGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
+                            $resolvedVarName = Get-PowerPathVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
+                            Set-PowerPathGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
                             $i++
                         }
                     }
@@ -32,7 +32,7 @@ function Test-IsValidVariableNameLoader {
     return (![string]::IsNullOrEmpty($Name)) -and ($Name -match '^[a-zA-Z_][a-zA-Z0-9_]*$')
 }
 
-function Get-PoeVariableInfoLoader {
+function Get-PowerPathVariableInfoLoader {
     param([string]$Path, [int]$PathIndex, [string]$CustomName)
     if (-not [string]::IsNullOrWhiteSpace($CustomName) -and (Test-IsValidVariableNameLoader -Name $CustomName)) { 
         return $CustomName 
@@ -48,7 +48,7 @@ function Get-PoeVariableInfoLoader {
     }
 }
 
-function Set-PoeGlobalVariableFromLoader {
+function Set-PowerPathGlobalVariableFromLoader {
     param([string]$Path, [string]$VarName)
     if (-not [string]::IsNullOrWhiteSpace($VarName)) {
         # Check for existing variable with different path
@@ -71,10 +71,10 @@ function Set-PoeGlobalVariableFromLoader {
         # Show warnings if conflicts found
         if ($psConflict -or $envConflict) {
             if ($psConflict) {
-                Write-Warning "POE variable '$VarName' conflicts with existing PowerShell variable (Current value: '$($existingVar.Value)'). Skipping."
+                Write-Warning "POWERPATH variable '$VarName' conflicts with existing PowerShell variable (Current value: '$($existingVar.Value)'). Skipping."
             }
             if ($envConflict) {
-                Write-Warning "POE variable '$VarName' conflicts with environment variable. This may cause unexpected behavior."
+                Write-Warning "POWERPATH variable '$VarName' conflicts with environment variable. This may cause unexpected behavior."
             }
             return
         }
@@ -82,15 +82,15 @@ function Set-PoeGlobalVariableFromLoader {
         try {
             Set-Variable -Scope Global -Name $VarName -Value $Path -Force -ErrorAction Stop
         } catch { }
-        #  Write-Warning "Failed to set POE variable '$VarName'"
+        #  Write-Warning "Failed to set POWERPATH variable '$VarName'"
     }
 }
 
 foreach ($csvFile in $csvFiles) {
-    $poeDataFile = $csvFile.FullName
-    if (Test-Path $poeDataFile) {
+    $powerpathDataFile = $csvFile.FullName
+    if (Test-Path $powerpathDataFile) {
         try {
-            $fileContent = Get-Content $poeDataFile -Raw -ErrorAction SilentlyContinue
+            $fileContent = Get-Content $powerpathDataFile -Raw -ErrorAction SilentlyContinue
             if (-not [string]::IsNullOrWhiteSpace($fileContent)) {
                 $csvData = $fileContent | ConvertFrom-Csv -ErrorAction Stop
                 if ($null -ne $csvData) {
@@ -99,8 +99,8 @@ foreach ($csvFile in $csvFiles) {
                         if ($row.PSObject.Properties.Name -contains 'Path' -and -not [string]::IsNullOrWhiteSpace($row.Path)) {
                             $index = if ($row.PSObject.Properties.Name -contains 'Index') { $row.Index } else { $i }
                             $customNameValue = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
-                            $resolvedVarName = Get-PoeVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
-                            Set-PoeGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
+                            $resolvedVarName = Get-PowerPathVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
+                            Set-PowerPathGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
                             $i++
                         }
                     }

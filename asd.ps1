@@ -21,8 +21,8 @@ Import-Module "$PSScriptRoot\Lib\ConfigHelper.psm1"
 if (-not $global:ASDPrevDir) { 
     $global:ASDPrevDir = @() 
 }
-if ($null -eq $global:PoeLastListedPaths) {
-    $global:PoeLastListedPaths = @()
+if ($null -eq $global:PowerPathLastListedPaths) {
+    $global:PowerPathLastListedPaths = @()
 }
 if (-not $global:PSBoundParameters.ContainsKey('LastListSource')) {
     $global:LastListSource = $null # Or 'none', ''
@@ -92,7 +92,7 @@ if ($Target -match '^\d+$') {
     $mapping = $null
 
     if ($null -eq $global:LastListedPaths -or $global:LastListedPaths.Count -eq 0) {
-        Write-Error "No items listed in the current session. Run 'asd' or 'poe ls' first."
+        Write-Error "No items listed in the current session. Run 'asd' or 'pp ls' first."
         exit 1
     }
 
