@@ -211,11 +211,42 @@ $colorsWereChanged = $false
 if ($PSBoundParameters.ContainsKey('Color')) {
     if ($Color.Count % 2 -ne 0) { Write-Warning "Odd number of -Color args. Requires pairs." }
     else { $tempSettings = $ColorSettings.Clone(); $changeApplied = $false
-        for ($i = 0; $i -lt $Color.Count; $i += 2) { $element = $Color[$i].ToLower(); $code = $Color[$i+1]
+        for ($i = 0; $i -lt $Color.Count; $i += 2) { $element = $Color[$i].ToLower(); $userInputCode = $Color[$i+1]
             if ($tempSettings.ContainsKey($element)) {
-                if ($code -match '^(\e\[|\$?\(\s*\[char\]0x1b\s*\)\[).+m$') { if ($tempSettings[$element] -ne $code) { $tempSettings[$element] = $code; $changeApplied = $true; Write-Verbose "Color staged: $element = $code" } }
-                else { Write-Warning "Invalid ANSI '$code' for '$element'." }
-            } else { Write-Warning "Unknown color element '$($Color[$i])'. Allowed: $($ColorSettings.Keys | Sort-Object) -join ', '" }
+                $finalCodeToUse = $null
+                $isValidFormat = $false
+
+                if ($userInputCode -match '^[\d;]+$') {
+                    # It's the simplified format (e.g., "2;3;90") - wrap it
+                    $finalCodeToUse = "$([char]0x1b)[${userInputCode}m"
+                    $isValidFormat = $true
+                    Write-Verbose "Interpreted simplified code '$userInputCode' as '$finalCodeToUse' for element '$element'"
+                }
+                # Check if user provided the full format already
+                elseif ($userInputCode -match '^(\e\[|\$?\(\s*\[char\]0x1b\s*\)\[).+m$') {
+                    # It's the full ANSI format - use as is
+                    $finalCodeToUse = $userInputCode
+                    $isValidFormat = $true
+                     Write-Verbose "Using provided full ANSI code '$userInputCode' for element '$element'"
+                }
+                # Handle invalid formats
+                else {
+                    Write-Warning "Invalid format '$userInputCode' for '$element'. Expected digits/semicolons (e.g., '1;31') or full ANSI sequence (e.g., '$([char]0x1b)[1;31m')."
+                }
+
+                # If a valid format was found, apply the change if necessary
+                if ($isValidFormat -and $null -ne $finalCodeToUse) {
+                    if ($tempSettings[$element] -ne $finalCodeToUse) {
+                        $tempSettings[$element] = $finalCodeToUse
+                        $changeApplied = $true
+                        Write-Verbose "Color staged for update: $element = $finalCodeToUse"
+                    } else {
+                         Write-Verbose "Color for '$element' is already set to '$finalCodeToUse'. No change needed."
+                    }
+                }
+            } else {
+                Write-Warning "Unknown color element '$($Color[$i])'. Allowed elements: $($ColorSettings.Keys | Sort-Object | Out-String). Check -Help for details."
+            }
         }
         if($changeApplied) { $ColorSettings = $tempSettings; $colorsWereChanged = $true }
     }
@@ -225,7 +256,7 @@ if ($PSBoundParameters.ContainsKey('Color')) {
 # --- Define a unique marker for variables created by dsa ---
 $Script:DSAVariableMarker = "DSAVariable"
 
-# --- UPDATED Internal Recursive Function ---
+# --- Internal Recursive Function ---
 function Invoke-TreeRecursion {
     param(
         [string]$currentPath,

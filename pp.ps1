@@ -56,32 +56,43 @@ $configFilePath = if (Test-Path $scriptConfPath) {
 }
 
 $powerpathConfig = $null
+
+$defaultConfig = [PSCustomObject]@{
+    ColorMode    = 1
+    DisplaySize  = $true
+    DisplayPath  = $true
+    SimpleColors = [PSCustomObject]@{ EvenRow = '30;106'; OddRow = '7;30;46' }
+    AdvancedColors = [PSCustomObject]@{
+        EvenRow = [PSCustomObject]@{ Index = '1;41'; Name = '30;1;43'; Size = '44;90'; Path = '44;90' }
+        OddRow  = [PSCustomObject]@{ Index = '1;101'; Name = '30;1;103'; Size = '90;104'; Path = '90;104' }
+    }
+}
+
 if ($configFilePath -and (Test-Path $configFilePath)) {
     try {
         $powerpathConfig = Get-Content -Raw -Path $configFilePath | ConvertFrom-Json -ErrorAction Stop
         Write-Debug "Loaded configuration from: $configFilePath"
-    } catch {
-        Write-Warning "Error reading or parsing configuration file '$configFilePath': $_"
-        $powerpathConfig = [PSCustomObject]@{
-            ColorMode = 1
-            SimpleColors = [PSCustomObject]@{ EvenRow = '30;106'; OddRow = '7;30;46' }
-            AdvancedColors = [PSCustomObject]@{
-                EvenRow = [PSCustomObject]@{ Index = '1;41'; Name = '30;1;43'; Size = '44;90'; Path = '44;90' }
-                OddRow = [PSCustomObject]@{ Index = '1;101'; Name = '30;1;103'; Size = '90;104'; Path = '90;104' }
-            }
+
+        # --- Add these checks for robustness ---
+        # Ensure loaded config has the display properties, add if missing using defaults
+        if (-not $powerpathConfig.PSObject.Properties.Name.Contains('DisplaySize')) {
+             Write-Verbose "Configuration file '$configFilePath' is missing 'DisplaySize'. Using default $($defaultConfig.DisplaySize)."
+             $powerpathConfig | Add-Member -MemberType NoteProperty -Name 'DisplaySize' -Value $defaultConfig.DisplaySize
         }
+         if (-not $powerpathConfig.PSObject.Properties.Name.Contains('DisplayPath')) {
+             Write-Verbose "Configuration file '$configFilePath' is missing 'DisplayPath'. Using default $($defaultConfig.DisplayPath)."
+             $powerpathConfig | Add-Member -MemberType NoteProperty -Name 'DisplayPath' -Value $defaultConfig.DisplayPath
+        }
+         # --- End of added checks ---
+
+    } catch {
+        Write-Warning "Error reading or parsing configuration file '$configFilePath': $_. Using default configuration."
+        $powerpathConfig = $defaultConfig # Use the complete default structure
     }
 } else {
-     Write-Warning "Using default configuration values."
-     # Define default structure if config file doesn't exist
-     $powerpathConfig = [PSCustomObject]@{
-            ColorMode = 1
-            SimpleColors = [PSCustomObject]@{ EvenRow = '30;106'; OddRow = '7;30;46' }
-            AdvancedColors = [PSCustomObject]@{
-                EvenRow = [PSCustomObject]@{ Index = '1;41'; Name = '30;1;43'; Size = '44;90'; Path = '44;90' }
-                OddRow = [PSCustomObject]@{ Index = '1;101'; Name = '30;1;103'; Size = '90;104'; Path = '90;104' }
-            }
-        }
+     # Config file not found message should be handled by your earlier logic determining $configFilePath
+     Write-Verbose "Configuration file not found or specified path invalid. Using default configuration values."
+     $powerpathConfig = $defaultConfig # Use the complete default structure
 }
 # --- End Configuration Loading ---
 
@@ -386,7 +397,9 @@ function Get-FolderSize {
         return $sizeStr
     }
     catch {
-        return $null
+        Write-Warning "Failed to get size for folder '$Path'. Error: $($_.Exception.Message)"
+        # Optionally return a specific error string instead of $null
+        return "Error"
     }
 }
 function Format-FileSize {
@@ -466,19 +479,30 @@ function Format-PowerPathListRow {
     $b = "$([char]0x1b)" # ANSI Escape Sequence Begin
     $e = "$([char]0x1b)[0m" # ANSI Escape Sequence End (Reset)
 
+    # Determine if columns should be displayed based on config
+    $showSizeColumn = $null -eq $ColorConfig -or $ColorConfig.DisplaySize
+    $showPathColumn = $null -eq $ColorConfig -or $ColorConfig.DisplayPath
+
     # Define column widths
     $indexWidth = 2
-    $nameWidth = 10
-    $sizeWidth = 9
+    $nameWidth = 13
+    $sizeWidth = 7
     $pathWidth = 40
 
     switch ($ColorMode) {
         1 { # No Color Mode
-            return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path
+             $parts = @(
+            "{0,$indexWidth} " -f $Index
+            "{0,-$nameWidth}" -f $Name
+        )
+        if ($showSizeColumn) { $parts += "{0,-$sizeWidth} " -f $Size }
+        if ($showPathColumn) { $parts += "{0}" -f $Path } # Path takes rest of line
+        return $parts -join "  " # Join with two spaces
         }
         default { # Fallback for unexpected ColorMode values
-             Write-Warning "Invalid ColorMode '$ColorMode'. Falling back to no color."
-             return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path
+            if ($showSizeColumn) { $parts += "{0,-$sizeWidth}" -f $Size }
+            if ($showPathColumn) { $parts += "{0}" -f $Path } # Path takes rest of line
+            return $parts -join "  " # Join with two spaces
         }
         2 { # Simple Mode
             if (-not $ColorConfig -or -not $ColorConfig.SimpleColors) { Write-Warning "SimpleColors configuration missing."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path }
@@ -486,7 +510,20 @@ function Format-PowerPathListRow {
             $colorCode = $ColorConfig.SimpleColors.$rowType
             if (-not $colorCode) { Write-Warning "Color code for '$rowType' missing in SimpleColors."; $colorCode = '' } # Fallback
 
-            return "$b[${colorCode}m{0,$indexWidth} | {1,-$nameWidth} | {2,-$sizeWidth} | {3, -$pathWidth} $e" -f $Index, $Name, $Size, $Path
+            $indexPart = "{0,$indexWidth}" -f $Index
+            $namePart = "{0,-$nameWidth}  " -f $Name
+            $parts = @($indexPart, $namePart)
+
+            # Conditional parts
+            if ($showSizeColumn) { $parts += "{0,-$sizeWidth}" -f $Size }
+            # Path width applied for consistency when shown
+            if ($showPathColumn) { $parts += "{0,-$pathWidth}" -f $Path }
+
+            # Join the selected parts with the separator
+            $content = $parts -join " | "
+
+            # Apply color to the whole joined string
+            return "$b[${colorCode}m$content$e"
         }
         3 { # Advanced Mode
             if (-not $ColorConfig -or -not $ColorConfig.AdvancedColors) { Write-Warning "AdvancedColors configuration missing."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path }
@@ -501,13 +538,35 @@ function Format-PowerPathListRow {
             $c4 = $colors.PSObject.Properties['Path'].Value  # Path Color
 
             # Build the colored string segment by segment
-            $formattedIndex = "$b[${c1}m{0,$indexWidth} $e"-f$Index
-            $formattedName  = "$b[${c2}m {0,-$nameWidth} $e"-f $Name
-            $formattedSize  = "$b[${c3}m {0,-$sizeWidth} $e" -f $Size
-            $formattedPath  = "$b[${c4}m{0,-$pathWidth} $e" -f $Path
+            $c1 = $colors.PSObject.Properties['Index']?.Value
+            $c2 = $colors.PSObject.Properties['Name']?.Value
+            $c3 = if ($showSizeColumn) { $colors.PSObject.Properties['Size']?.Value } else { $null }
+            $c4 = if ($showPathColumn) { $colors.PSObject.Properties['Path']?.Value } else { $null }
 
-            return "$formattedIndex$formattedName$formattedSize$formattedPath" # Note: Spaces between segments are not colored by default here. Adjust if needed.
-        }
+            $parts = @()
+
+            # Index part
+            $indexContent = "{0,$indexWidth} " -f $Index
+            $parts += if ($c1) { "$b[${c1}m${indexContent}$e" } else { $indexContent }
+
+            # Name part
+            $nameContent = " {0,-$nameWidth}  " -f $Name
+            $parts += if ($c2) { "$b[${c2}m${nameContent}$e" } else { $nameContent }
+
+            # Size part
+            if ($showSizeColumn) {
+                $sizeContent = "  {0,-$sizeWidth}" -f $Size
+                $parts += if ($c3) { "$b[${c3}m${sizeContent}$e" } else { $sizeContent }
+            }
+
+            # Path part
+            if ($showPathColumn) {
+                $pathContent = " {0,-$pathWidth}" -f $Path
+                $parts += if ($c4) { "$b[${c4}m${pathContent}$e" } else { $pathContent }
+            }
+
+            return $parts -join "" # Concatenate colored parts directly
+            }
     }
 }
 
@@ -596,17 +655,6 @@ switch ($Command.ToLower()) {
         }
     }
     'list' {
-        Write-Debug "=== LIST COMMAND DEBUG ==="
-        Write-Debug "Group: [$Group]"
-        Write-Debug "All: [$All]"
-
-        $targetDataFile = if ($Group) {
-            Join-Path $storageDir "pp_list_$($Group.ToLower()).csv"
-        } else {
-            $dataFile
-        }
-        Write-Debug "Using Data File: [$targetDataFile]"
-
         # --- Determine Effective Color Mode ---
         # Priority: Command-line parameter -> Config file -> Default (1)
         $effectiveColorMode = 1
@@ -685,6 +733,9 @@ switch ($Command.ToLower()) {
         $currentListingPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         # --- End Cache Handling ---
 
+        $showSize = $powerpathConfig.DisplaySize
+        $i = 1 # Initialize row counter
+
         Write-Host "" # Header Space
         # --- Main Listing Loop ---
         $mappings | ForEach-Object {
@@ -694,51 +745,54 @@ switch ($Command.ToLower()) {
             $item = Get-Item -LiteralPath $filePath -ErrorAction SilentlyContinue
             # --- Size Calculation/Caching ---
             $sizeStr = "N/A"
-            $cachedSizeUsed = $false
-            if ($item) {
-                $currentLastWriteTimeUtc = $item.LastWriteTimeUtc
-
-                # Check if the path exists in the cache for this group
-                if ($currentGroupCache.ContainsKey($filePath)) {
-                    $cachedInfo = $currentGroupCache[$filePath]
-                    # Check if the LastWriteTime matches the cached one
-                    if ($cachedInfo.LastWriteTimeUtc -eq $currentLastWriteTimeUtc) {
-                        $sizeStr = $cachedInfo.Size # Use cached size
-                        $cachedSizeUsed = $true
-                        Write-Debug "Cache hit for '$filePath'"
+            if ($showSize) {
+                $cachedSizeUsed = $false # Keep this specific to the calc block
+    
+                if ($item) {
+                    $currentLastWriteTimeUtc = $item.LastWriteTimeUtc
+    
+                    # Check if the path exists in the cache for this group
+                    if ($currentGroupCache.ContainsKey($filePath)) {
+                        $cachedInfo = $currentGroupCache[$filePath]
+                        # Check if the LastWriteTime matches the cached one
+                        if ($cachedInfo.LastWriteTimeUtc -eq $currentLastWriteTimeUtc) {
+                            $sizeStr = $cachedInfo.Size # Use cached size
+                            $cachedSizeUsed = $true
+                            Write-Debug "Cache hit for '$filePath'"
+                        } else {
+                            Write-Debug "Cache stale for '$filePath' (Time mismatch)"
+                            # Time mismatch, needs recalculation (handled below)
+                        }
                     } else {
-                        Write-Debug "Cache stale for '$filePath' (Time mismatch)"
-                        # Time mismatch, needs recalculation (handled below)
+                        Write-Debug "Cache miss for '$filePath'"
+                        # Not in cache, needs calculation (handled below)
                     }
-                } else {
-                    Write-Debug "Cache miss for '$filePath'"
-                    # Not in cache, needs calculation (handled below)
-                }
-
-                # If size wasn't retrieved from cache, calculate and update cache
-                if (-not $cachedSizeUsed) {
-                    Write-Debug "Calculating size for '$filePath'"
-                    if ($item.PSIsContainer) {
-                        # Folder: Use COM-based folder size calculation
-                        $folderSize = Get-FolderSize -Path $filePath
-                        $sizeStr = if ($folderSize) { $folderSize } else { "N/A" }
-                    } else {
-                        # File: Use .Length property and format
-                        $sizeStr = Format-FileSize -Size $item.Length
+    
+                    # If size wasn't retrieved from cache, calculate and update cache
+                    if (-not $cachedSizeUsed) {
+                        Write-Debug "Calculating size for '$filePath'"
+                        if ($item.PSIsContainer) {
+                            # Folder: Use COM-based folder size calculation
+                            $folderSize = Get-FolderSize -Path $filePath
+                            $sizeStr = if ($folderSize) { $folderSize } else { "N/A" }
+                        } else {
+                            # File: Use .Length property and format
+                            $sizeStr = Format-FileSize -Size $item.Length
+                        }
+                        # Update the cache with the new size and current timestamp
+                        $currentGroupCache[$filePath] = @{
+                            Size = $sizeStr
+                            LastWriteTimeUtc = $currentLastWriteTimeUtc
+                        }
                     }
-                    # Update the cache with the new size and current timestamp
-                    $currentGroupCache[$filePath] = @{
-                        Size = $sizeStr
-                        LastWriteTimeUtc = $currentLastWriteTimeUtc
+                } else { # $item is null (path doesn't exist)
+                    if ($currentGroupCache.ContainsKey($filePath)) {
+                        Write-Debug "Removing non-existent path '$filePath' from cache"
+                        $currentGroupCache.Remove($filePath)
                     }
+                    # $sizeStr remains "N/A" from initialization above
                 }
-            } else {
-                if ($currentGroupCache.ContainsKey($filePath)) {
-                    Write-Debug "Removing non-existent path '$filePath' from cache"
-                    $currentGroupCache.Remove($filePath)
-                }
-                $sizeStr = "N/A"
-            }
+            } # End of the 'if ($showSize)' block
             # --- End Size Calculation/Caching ---
             
             # --- Format and Output ---
