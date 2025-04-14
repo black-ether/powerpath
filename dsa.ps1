@@ -29,6 +29,10 @@ param(
     [Alias('n')] # Using -n for info (Path + Summary)
     [switch]$ShowPathInfo,
 
+    [Parameter(Mandatory=$false)]
+    [Alias('sm')]
+    [switch]$ShowMetaData,
+
     [Parameter(ParameterSetName = 'Default')]
     [Alias('s')]
     [switch]$ShowSize,
@@ -107,7 +111,6 @@ $b[${h1}CONFIG:$e
     Colors saved to: $(Get-DSAColorConfigPath)
 "@
 }
-# --- Helper Functions ---
 function Get-DSAColorConfigPath {
     # Determine the script's root directory
     $scriptRoot = $PSScriptRoot
@@ -218,6 +221,18 @@ function Format-Bytes {
         return "{0:N$($decimals)} {1}" -f $number, $suffixes[$index]
     }
 }
+
+function Format-FileAttributes {
+    param([System.IO.FileAttributes]$Attributes)
+    # Return concise string like R H S A for ReadOnly, Hidden, System, Archive
+    $flags = @()
+    if ($Attributes -band [System.IO.FileAttributes]::ReadOnly)  { $flags += "R" }
+    if ($Attributes -band [System.IO.FileAttributes]::Archive)   { $flags += "A" }
+    if ($Attributes -band [System.IO.FileAttributes]::Hidden)    { $flags += "H" }
+    if ($Attributes -band [System.IO.FileAttributes]::System)    { $flags += "S" }
+
+    return $flags -join ""
+}
 # --- Helper Function to Parse Sort Property ---
 function ConvertTo-SortArgument {
     param(
@@ -277,6 +292,7 @@ function ConvertTo-SortArgument {
             's'   { $sortArgs.Add(@{Expression='CalculatedSize'; Descending=$false}); Write-Verbose "Parsed key '$key' -> Size Ascending"; break }
             'sd'  { $sortArgs.Add(@{Expression='CalculatedSize'; Descending=$true}); Write-Verbose "Parsed key '$key' -> Size Descending"; break }
             'n'   { $sortArgs.Add('Name'); Write-Verbose "Parsed key '$key' -> Name Ascending"; break }
+            'name'{ $sortArgs.Add('Name'); Write-Verbose "Parsed key '$key' -> Name Ascending (literal)"; break } # Add this case
             'nd'  { $sortArgs.Add(@{Expression='Name'; Descending=$true}); Write-Verbose "Parsed key '$key' -> Name Descending"; break }
             'dm'  { $sortArgs.Add('LastWriteTime'); Write-Verbose "Parsed key '$key' -> Date Modified Ascending"; break }
             'dmd' { $sortArgs.Add(@{Expression='LastWriteTime'; Descending=$true}); Write-Verbose "Parsed key '$key' -> Date Modified Descending"; break }
@@ -413,6 +429,7 @@ function Invoke-TreeRecursion {
         [string[]]$ExcludeExtensions = @(),
         [bool]$ShowSizeParam = $false,
         [bool]$ShowFolderFileCountParam = $false,
+        [bool]$ShowMetaDataParameter = $false,
         [object[]]$SortPropertyParam,
         [ref]$DisplayedFoldersRef,
         [ref]$DisplayedFilesRef
@@ -546,8 +563,18 @@ function Invoke-TreeRecursion {
                 }
             }
 
+            $metaDataPart = ""
+            if ($ShowMetaDataParameter) {
+                $dateStr = $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm')
+                $attrStr = Format-FileAttributes $item.Attributes
+                $metaDataPart = " $($LocalColorSettings['meta'])[$dateStr]" # Start with date
+                if (-not [string]::IsNullOrEmpty($attrStr)) {
+                    $metaDataPart += " [$attrStr]" # Add attributes if any
+                }
+                $metaDataPart += "$localAnsiReset" # Add reset after meta info
+            }
             # --- Print folder name + optional count + optional size ---
-            Write-Host "$indent$coloredPrefix$indexPart$namePart$folderCountPart$folderSizePart" # Added $folderSizePart
+            Write-Host "$indent$coloredPrefix$indexPart$namePart$folderCountPart$folderSizePart$metaDataPart"
 
             
             if (($currentDepth + 1) -le $maxDepth) {
@@ -564,6 +591,7 @@ function Invoke-TreeRecursion {
                     DisplayedFilesRef   = $DisplayedFilesRef
                     SortPropertyParam = $SortPropertyParam
                     ShowFolderFileCountParam = $ShowFolderFileCountParam
+                    ShowMetaDataParameter = $ShowMetaDataParameter
                 }
                 Invoke-TreeRecursion @childParams
             }
@@ -576,8 +604,13 @@ function Invoke-TreeRecursion {
                     $formattedSize = Format-Bytes $item.Length -Concise
                     $sizeColor = if ($item.Length -ge 1GB) { "$([char]0x1b)[1;90m" } else { $LocalColorSettings['meta'] }
                     $sizePart = " $sizeColor$formattedSize$localAnsiReset"
+                    $metaDataPart = " $($LocalColorSettings['meta'])[$dateStr]" # Start with date
+                    if (-not [string]::IsNullOrEmpty($attrStr)) {
+                        $metaDataPart += " [$attrStr]"
+                    }
+                    $metaDataPart += "$localAnsiReset"
                 }
-                Write-Host "$indent$coloredPrefix$indexPart$namePart$sizePart" # Print file
+                Write-Host "$indent$coloredPrefix$indexPart$namePart$sizePart$metaDataPart" # Print file
             }
         }
     }
@@ -728,17 +761,17 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
 
         # --- NEW: Calculate and Format Folder File Count for Top Level ---
         $folderCountPart = ""
-    if ($ShowFolderFileCount.IsPresent) {
-        $countParams = @{ LiteralPath = $item.FullName; ErrorAction = 'SilentlyContinue' } # Match GCI error action
-        if ($All.IsPresent) { $countParams.Force = $true }
+        if ($ShowFolderFileCount.IsPresent) {
+            $countParams = @{ LiteralPath = $item.FullName; ErrorAction = 'SilentlyContinue' } # Match GCI error action
+            if ($All.IsPresent) { $countParams.Force = $true }
 
-        # Count files and directories directly within the current folder (Depth 1)
-        $filesCount = (Get-ChildItem @countParams -File).Count
-        $dirsCount = (Get-ChildItem @countParams -Directory).Count
+            # Count files and directories directly within the current folder (Depth 1)
+            $filesCount = (Get-ChildItem @countParams -File).Count
+            $dirsCount = (Get-ChildItem @countParams -Directory).Count
 
-        # Format the output string
-        $folderCountPart = " $($ColorSettings['meta'])[$($filesCount)/$($dirsCount) | F/D]$AnsiReset"
-    }
+            # Format the output string
+            $folderCountPart = " $($ColorSettings['meta'])[$($filesCount)/$($dirsCount) | F/D]$AnsiReset"
+        }
         # --- Print top-level folder name + optional count ---
         $folderSizePart = ""
         if ($ShowSize.IsPresent) { # Use the direct parameter state here
@@ -756,8 +789,19 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
             }
         }
 
+            $metaDataPart = ""
+        if ($ShowMetaData.IsPresent) {
+            $dateStr = $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm')
+            $attrStr = Format-FileAttributes $item.Attributes
+            $metaDataPart = " $($ColorSettings['meta'])[$dateStr]" # Start with date
+            if (-not [string]::IsNullOrEmpty($attrStr)) {
+                $metaDataPart += " [$attrStr]" # Add attributes if any
+            }
+            $metaDataPart += "$AnsiReset" # Add reset after meta info
+        }
+
         # --- Print top-level folder name + optional count + optional size ---
-        Write-Host "$coloredPrefix$indexPart$namePart$folderCountPart$folderSizePart" # Added $folderSizePart
+        Write-Host "$coloredPrefix$indexPart$namePart$folderCountPart$folderSizePart$metaDataPart" 
 
         if ($MaxDepth -ge 1) {
             $childIndentPrefix = if ($isLastItem) { "    " } else { "│   " }
@@ -773,6 +817,7 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
                 DisplayedFilesRef   = $displayedFilesRef
                 SortPropertyParam = $SortProperty
                 ShowFolderFileCountParam = $ShowFolderFileCount.IsPresent
+                ShowMetaDataParameter = $ShowMetaData.IsPresent
             }
             Invoke-TreeRecursion @recursionParams
         }
@@ -785,8 +830,18 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
                  $formattedSize = Format-Bytes $item.Length -Concise
                  $sizeColor = if ($item.Length -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['meta'] }
                  $sizePart = " $sizeColor$formattedSize$AnsiReset"
+                $metaDataPart = ""
+            if ($ShowMetaData.IsPresent) {
+                $dateStr = $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm')
+                $attrStr = Format-FileAttributes $item.Attributes
+                $metaDataPart = " $($ColorSettings['meta'])[$dateStr]" # Start with date
+                if (-not [string]::IsNullOrEmpty($attrStr)) {
+                    $metaDataPart += " [$attrStr]" # Add attributes if any
+                }
+                $metaDataPart += "$AnsiReset" # Add reset after meta info
+        }
             }
-            Write-Host "$coloredPrefix$indexPart$namePart$sizePart" # Print top-level file
+            Write-Host "$coloredPrefix$indexPart$namePart$sizePart$metaDataPart" # Print top-level file
         }
     }
 }
