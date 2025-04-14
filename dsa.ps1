@@ -70,50 +70,102 @@ param(
 )
 
 function Show-Help {
-    $b="$([char]0x1b)"
-    $e="$([char]0x1b)[0m"
-    $h1="1;92m"
-    $h2="1;96m"
+    $b = "$([char]0x1b)" # ANSI Escape character
+    $e = "$([char]0x1b)[0m" # ANSI Reset code
+    $h1 = "1;92m" # Style for H1 headers (Bold Green)
+    $h2 = "1;96m" # Style for H2 headers/parameters (Bold Cyan)
+    $hl = "1;37;44m" # Style for Title background (Bold White text on Blue background)
+    $cfgPath = try { Get-DSAColorConfigPath } catch { "$HOME\.config\dsa_colors.psd1" } # Get config path or default
+
     Write-Host ""
     Write-Host @"
-$b[1;37;44m DSA - Directory Tree view with high customization$e
-===========================================
+$b[${hl} DSA - Directory Structure Analyzer by Black-Ether(JoJo) $e
+=================================================================
 $b[${h1}DESCRIPTION:$e
-    Displays a tree view of the directory structure with various customization options. 
-    Supports color customization, file/folder filtering, and summary statistics.
+    Displays a feature-rich, customizable tree view of a directory structure.
+    Supports color customization, file/folder filtering (by extension or pattern),
+    sorting, grouping, size display, counts, index generation, and summary statistics.
+    ("dsa" stands for Directory Structure Analyzer—also really fast to type.)
 
 $b[${h1}PARAMETERS$e
-    $b[${h2}-All, -a$e                     Show hidden items
-    $b[${h2}-Level, -l <num>$e             Depth limit (0=limit to root folder)
-    $b[${h2}-DirectoryOnly, -d$e           Hide files
-    $b[${h2}-Index, -i$e                   Show index numbers and generate global variable for quick access
-    $b[${h2}-ShowPathInfo, -n$e            Show summary stats 
-                                 (current path, total files/folders,size, excluded files)
-    $b[${h2}-ShowSize, -s$e                Show file sizes
-    $b[${h2}-ShowFolderFileCount, -f$e     Show file counts in folders
-    $b[${h2}-Exclude, -e <ext>$e           Exclude file extensions (comma-separated)
-    $b[${h2}-Color <element code>$e        Customize colors with PowerShell-escaped color code
-                         ($b[31m`$b[31m$e for red, `$e for reset)
-    $b[${h2}-ResetColors$e                 Reset to default colors
-    $b[${h2}-Path <path> (optional)$e      Directory Path (default: current directory)
-    $b[${h2}-Help, -h$e                    Show this help message
-===========================================
-$b[${h1}Configirable Color Elements:$e
-    $b[${h2}indexB (index brackets), indexN(index numbers), line, 
-    meta, folderM(root level folder), folderS(sub-folders), file$e
-    
-    Examples:
-    dsa -c @('file', $b[32m"`$b[32m"$e) # set file color to green
-    dsa -c @('folderM', $b[34m"`$b[1;34m"$e) # set folderM color to bold blue
-    dsa -r # reset colors to default
+    $b[${h2}-Path <path>, -p <path>$e      Directory Path to analyze (Default: Current Directory).
+    $b[${h2}-All, -a$e                      Show hidden files and folders.
+    $b[${h2}-Level, -l <num>$e              Set recursion depth limit. (Default: 0 = current folder only,
+                                    e.g., -l 2 shows current + 2 levels deep).
+    $b[${h2}-DirectoryOnly, -d$e           Hide files, showing only directories.
+    $b[${h2}-Index, -i$e                   Show index numbers [1], [2]... and generate temporary, session-only
+                                    global variables (`$1`, `$2`...) for quick access to items.
+                                    Checks for existing global variables; warns and skips if a name is taken.
+                                    Variables are cleared when the PowerShell session ends.
+    $b[${h2}-ShowSize, -s$e                Display file and folder sizes.
+    $b[${h2}-ShowFolderFileCount, -f$e     Show the count of files/subfolders within each directory.
+    $b[${h2}-Exclude, -e <ext1,ext2>$e     Exclude files with specific extensions (comma-separated, no spaces).
+    $b[${h2}-ExcludeFolder, -x <pattern>$e Exclude folders matching a pattern (e.g., '*_cache', 'node_modules').
+                                    Uses the -like operator for matching.
+    $b[${h2}-GroupBy, -gb <dma|dmd>$e      Group root level folders. Supports:
+                                    'dma': Date Modified Ascending
+                                    'dmd': Date Modified Descending
+    $b[${h2}-SortBy, -sp <sortArgs>$e      Advanced sorting (comma-separated, no spaces). Options:
+                                    df: Directory First        ff: File First
+                                    s:  Size Ascending         sd: Size Descending
+                                    n:  Name Ascending         nd: Name Descending
+                                    dm: Date Modified Asc.     dmd: Date Modified Desc.
+                                    t:  Type (Ext) Asc.        td: Type (Ext) Desc.
+                                    Can also use advanced Sort-Object syntax (see examples).
+    $b[${h2}-ShowPathInfo, -n$e            Show summary statistics (path, total files/folders, size, exclusions)
+                                    at the end of the output.
+    $b[${h2}-Color, -c <element code>$e    Customize colors/styles using ANSI codes. Specify element and code
+                                    as a two-item array. Can be used multiple times.
+                                    Example: -c @('files','96') -c @('indexN','93')
+    $b[${h2}-ResetColors, -r$e             Reset color settings to their default values.
+    $b[${h2}-Help, -h$e                     Show this help message.
 
-    See more information on the official github page.
-===========================================
+$b[${h1}CONFIGURABLE COLOR ELEMENTS (-c):$e
+    Use $b[${h2}-c @('element', 'code')$e to set colors. Supported elements:
+    $b[${h2}meta$e      : Path, footer text, size/file counts.
+    $b[${h2}group$e     : Group header text (when using -gb).
+    $b[${h2}folderM$e   : Main (root level) folders.
+    $b[${h2}folderS$e   : Sub-level folders.
+    $b[${h2}files$e     : File names.
+    $b[${h2}indexN$e    : Index numbers (inside brackets).
+    $b[${h2}indexB$e    : Index brackets `[]`.
+    $b[${h2}lines$e     : Tree connecting lines.
+
+    Color Code Examples:
+    dsa -c @('files', '96')                  # Set file color to Bright Cyan (96)
+    dsa -c @('meta', '2;3;90')             # Dim, italic gray for meta text
+    dsa -c @('indexN', '37;44') @('indexB', '37;44') # White text on blue bg for index
+
+    (Note: Use PowerShell string escaping for complex codes if needed in scripts,
+     e.g., `$b[31m``$b[1;31m$e` for bold red, ````$e` for reset)
+
 $b[${h1}EXAMPLES:$e
-    dsa -a -l 3 -d -s -n -e txt,lib 
+    # Basic listing
+    dsa
 
-$b[${h1}CONFIG:$e
-    Colors saved to: $(Get-DSAColorConfigPath)
+    # Show hidden, level 3 depth, only dirs, show size, show summary, exclude txt/lib
+    dsa -a -l 3 -d -s -n -e txt,lib
+
+    # Show hidden, index items, exclude node_modules folders, sort by size descending
+    dsa -a -i -x node_modules -sp sd
+
+    # Group by modification date (desc), sort directories first then by name descending
+    dsa -gb dmd -sp df,nd
+
+    # Advanced Sort: Dirs first, then by size descending, then by name ascending
+    dsa -sp @(@{Expression='PSIsContainer'; Descending=`$true}, @{Expression='CalculatedSize'; Descending=`$true}, 'Name')
+
+    # Set file color to green and index numbers to yellow for this run
+    dsa -c @('files', '92') -c @('indexN', '93')
+
+    # Reset colors to default
+    dsa -r
+
+$b[${h1}CONFIGURATION:$e
+    Customize persistent colors and styles in the config file.
+    Default location: $cfgPath
+    See GitHub page /black-ether for more details.
+=================================================================
 "@
 }
 function Get-DSAColorConfigPath {
