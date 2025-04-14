@@ -33,7 +33,6 @@ param(
     [Alias('s')]
     [switch]$ShowSize,
 
-    # --- NEW: Parameter to show folder file count ---
     [Parameter(ParameterSetName = 'Default')]
     [Alias('f')]
     [switch]$ShowFolderFileCount,
@@ -49,9 +48,12 @@ param(
     [Parameter(ParameterSetName = 'Reset', Mandatory = $true)]
     [switch]$ResetColors,
 
-
     [Alias('x')]
     [string[]]$ExcludeFolder = @(),
+
+    [Parameter(ParameterSetName = 'Default')]
+    [Alias('sp')]
+    [object[]]$SortProperty = @('Name'),
 
     [Parameter(ParameterSetName = 'Help', Mandatory = $true)]
     [Alias('h')]
@@ -155,6 +157,52 @@ function Save-DSAColorSettings {
     try { Set-Content -Path $configPath -Value $psd1Content -Encoding UTF8 -ErrorAction Stop; Write-Verbose "Saved color settings to $configPath" }
     catch { Write-Warning "Failed to save color settings to '$configPath': $($_.Exception.Message)" }
 }
+function Get-FolderSizeBytesRobo {
+    param (
+        [Parameter(Mandatory = $false)]
+        [ValidateScript({Test-Path -LiteralPath $_ -PathType Container})]
+        [string]$LiteralPath,
+
+        [Parameter(Mandatory = $false)]
+        [bool]$ShowHidden = $false
+    )
+
+    # Base Robocopy parameters
+    $robocopyParams = @(
+        $LiteralPath,
+        'NULL',
+        '/L',       # List only (no copy)
+        '/NJH',     # No Job Header
+        '/BYTES',   # Size in bytes
+        '/S',       # Include non-empty subdirectories
+        '/NC',      # No Class (disable file class)
+        '/NFL',     # No File List
+        '/NDL',     # No Directory List
+        '/MT:12'    # Multi-threaded (12 threads)
+    )
+
+    # Include hidden/system files if $ShowHidden is true
+    if ($ShowHidden) {
+        $robocopyParams += '/IA:HS' # Include files with Hidden/System attributes
+    }
+
+    try {
+        # Execute Robocopy and capture output, redirect stderr to null
+        # Add -ErrorAction SilentlyContinue to the Where-Object potentially
+        $robocopyOutput = robocopy $robocopyParams 2>$null
+        $bytesLine = $robocopyOutput | Where-Object { $_ -match "Bytes\s*:" } -ErrorAction SilentlyContinue
+
+        if ($bytesLine -match "Bytes\s*:\s*(\d+)") {
+            return [long]$matches[1]
+        } else {
+            Write-Verbose "Robocopy output did not contain expected Bytes line for '$LiteralPath'. Output: $($robocopyOutput -join "`n")"
+            return [long]-1 # Return -1 if size couldn't be parsed
+        }
+    } catch {
+        Write-Verbose "Error running Robocopy for '$LiteralPath': $($_.Exception.Message)"
+        return [long]-1 # Return -1 on execution error
+    }
+}
 function Format-Bytes {
     param([Parameter(Mandatory=$true)][long]$bytes, [switch]$Concise)
     if ($bytes -lt 0) { return "N/A" }; if ($bytes -eq 0) { return "0 B" }
@@ -169,6 +217,101 @@ function Format-Bytes {
         $decimals = if ($index -eq 0) { 0 } elseif ($number -lt 10) { 2 } elseif ($number -lt 100) { 1 } else { 0 }
         return "{0:N$($decimals)} {1}" -f $number, $suffixes[$index]
     }
+}
+# --- Helper Function to Parse Sort Property ---
+function ConvertTo-SortArgument {
+    param(
+        [Parameter(Mandatory=$true)]
+        [object]$InputSortProperty
+    )
+
+    Write-Verbose "ConvertTo-SortArgument received type: $($InputSortProperty.GetType().Name), value: $($InputSortProperty -join '; ')"
+
+    # --- Check for direct pass-through (Advanced Sort-Object syntax) ---
+    if ($InputSortProperty -is [array]) {
+        # Check if any element in the array is a Hashtable
+        $containsHashtable = $false
+        foreach ($element in $InputSortProperty) {
+            if ($element -is [hashtable]) {
+                $containsHashtable = $true
+                break
+            }
+        }
+        # If it contains a hashtable, assume it's advanced syntax and pass through directly
+        if ($containsHashtable) {
+            Write-Verbose "Detected advanced Sort-Object syntax (array with Hashtable). Passing through directly."
+            # The calling code's check for 'CalculatedSize' needs will still work on this returned array
+            return $InputSortProperty
+        }
+        # If it's an array of ONLY strings (or objects convertible to strings), proceed to key parsing below.
+    }
+
+    # --- Normalize string / simple array input into a list of lower-case keys ---
+    $sortKeys = [System.Collections.Generic.List[string]]::new()
+
+    if ($InputSortProperty -is [string]) {
+        $splitKeys = $InputSortProperty.Split(',') | ForEach-Object { $_.Trim().ToLowerInvariant() }
+        $sortKeys.AddRange([string[]]$splitKeys)
+    } elseif ($InputSortProperty -is [array]) { # Now we know it's an array of non-hashtables
+        $processedKeys = $InputSortProperty | ForEach-Object { $_.ToString().Trim().ToLowerInvariant() }
+        $sortKeys.AddRange([string[]]$processedKeys)
+    } else { # Single object, not array or string with comma
+        $key = $InputSortProperty.ToString().Trim().ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($key)) {
+            Write-Warning "Empty or invalid -SortProperty provided. Defaulting to Name."
+            $sortKeys.Add('n')
+        } else {
+            $sortKeys.Add($key)
+        }
+    }
+    $sortKeys = $sortKeys | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+
+    # --- Translate keys into Sort-Object arguments ---
+    $sortArgs = [System.Collections.Generic.List[object]]::new()
+    $nameSortKeyFound = $false
+    foreach ($key in $sortKeys) {
+        if ($key -in 'n', 'nd') { $nameSortKeyFound = $true }
+        switch ($key) {
+            'df'  { $sortArgs.Add(@{Expression='PSIsContainer'; Descending=$true}); Write-Verbose "Parsed key '$key' -> Directory First"; break }
+            'ff'  { $sortArgs.Add('PSIsContainer'); Write-Verbose "Parsed key '$key' -> File First"; break }
+            's'   { $sortArgs.Add(@{Expression='CalculatedSize'; Descending=$false}); Write-Verbose "Parsed key '$key' -> Size Ascending"; break }
+            'sd'  { $sortArgs.Add(@{Expression='CalculatedSize'; Descending=$true}); Write-Verbose "Parsed key '$key' -> Size Descending"; break }
+            'n'   { $sortArgs.Add('Name'); Write-Verbose "Parsed key '$key' -> Name Ascending"; break }
+            'nd'  { $sortArgs.Add(@{Expression='Name'; Descending=$true}); Write-Verbose "Parsed key '$key' -> Name Descending"; break }
+            'dm'  { $sortArgs.Add('LastWriteTime'); Write-Verbose "Parsed key '$key' -> Date Modified Ascending"; break }
+            'dmd' { $sortArgs.Add(@{Expression='LastWriteTime'; Descending=$true}); Write-Verbose "Parsed key '$key' -> Date Modified Descending"; break }
+            't'   { $sortArgs.Add('Extension'); Write-Verbose "Parsed key '$key' -> Type (Extension) Ascending"; break }
+            'td'  { $sortArgs.Add(@{Expression='Extension'; Descending=$true}); Write-Verbose "Parsed key '$key' -> Type (Extension) Descending"; break }
+            default {
+                Write-Warning "Unrecognized sort key '$key'. Passing it directly to Sort-Object."
+                $sortArgs.Add($key)
+                if ($key -eq 'name') { $nameSortKeyFound = $true }
+                break
+            }
+        }
+    }
+
+    # --- Ensure Name stability sort ---
+    if (-not $nameSortKeyFound) {
+        $addDefaultNameSort = $true
+        if ($sortArgs.Count -gt 0) {
+            $lastKey = $sortArgs[-1]
+            $addDefaultNameSort = -not (($lastKey -is [string] -and $lastKey -eq 'Name') -or ($lastKey -is [hashtable] -and $lastKey.Expression -eq 'Name'))
+        }
+        if ($addDefaultNameSort) {
+            Write-Verbose "Appending default 'Name' sort for stability."
+            $sortArgs.Add('Name')
+        }
+    }
+
+    # --- Default if empty ---
+    if ($sortArgs.Count -eq 0) {
+        Write-Warning "Could not determine valid sort properties from input. Defaulting to Name."
+        $sortArgs.Add('Name')
+    }
+
+    Write-Verbose "ConvertTo-SortArgument parsed keys to: $($sortArgs | ConvertTo-Json -Depth 1 -Compress)"
+    return $sortArgs.ToArray()
 }
 
 # --- Handle Help Parameter ---
@@ -265,12 +408,12 @@ function Invoke-TreeRecursion {
         [string]$indent = "",
         [bool]$showHidden = $false,
         [bool]$showDirectoryOnly = $false,
-        $IndexCounterRef, # Null or [ref]
+        $IndexCounterRef,
         [hashtable]$LocalColorSettings,
         [string[]]$ExcludeExtensions = @(),
         [bool]$ShowSizeParam = $false,
-        # --- NEW: Pass folder count flag state ---
         [bool]$ShowFolderFileCountParam = $false,
+        [object[]]$SortPropertyParam,
         [ref]$DisplayedFoldersRef,
         [ref]$DisplayedFilesRef
     )
@@ -281,7 +424,8 @@ function Invoke-TreeRecursion {
     $gciParams = @{ LiteralPath = $currentPath; ErrorAction = 'SilentlyContinue' }
     if ($showHidden) { $gciParams.Force = $true }
 
-    $items = @(Get-ChildItem @gciParams | Where-Object {
+    $filteredItems = @(Get-ChildItem @gciParams | Where-Object {
+        # --- Keep your existing Where-Object filtering logic EXACTLY as it was ---
         $item = $_; $include = (-not $showDirectoryOnly -or $item.PSIsContainer); $excludeDir = $false
         if ($item.PSIsContainer -and ($excludedDirs | Where-Object { $item.Name -like $_ })) { $excludeDir = $true }
         $excludeByFilter = $false
@@ -290,7 +434,50 @@ function Invoke-TreeRecursion {
             if ($ExcludeExtensions -icontains $extension) { $excludeByFilter = $true }
         }
         return ($include -and (-not $excludeDir) -and (-not $excludeByFilter))
-    } | Sort-Object Name)
+        # --- End of existing Where-Object logic ---
+   })
+   
+   # Initialize $items as an empty array
+   $itemsToProcess = @()
+   $items = @()
+   
+   # Only parse and sort if there are items
+   if ($filteredItems.Count -gt 0) {
+    # Call the NEW ConvertTo-SortArgument
+    $parsedSortArgs = ConvertTo-SortArgument -InputSortProperty $SortPropertyParam
+    Write-Verbose "Recursion Depth $currentDepth - Parsed Sort Args: $($parsedSortArgs | ConvertTo-Json -Depth 1 -Compress)"
+
+    # Determine if CalculatedSize is needed based on PARSED args OR display flag
+    $needsSizeData = $false
+    if ($ShowSizeParam) { # Display always triggers need
+        $needsSizeData = $true
+        Write-Verbose "Recursion Depth $currentDepth - Size display requested, will ensure size data exists."
+    } elseif ($parsedSortArgs | Where-Object { $_ -is [hashtable] -and $_.ContainsKey('Expression') -and $_['Expression'] -eq 'CalculatedSize' }) {
+        # Check if sorting triggers need
+        $needsSizeData = $true
+        Write-Verbose "Recursion Depth $currentDepth - Size sorting detected in parsed arguments, will ensure size data exists."
+    }
+
+    # Add CalculatedSize property IF needed
+    if ($needsSizeData) {
+        Write-Verbose "Recursion Depth $currentDepth - Adding 'CalculatedSize' property..."
+        $itemsToProcess = $filteredItems | Select-Object -Property *, @{
+            Name = 'CalculatedSize'; Expression = {
+                $itemSize = [long]-1; try { if ($_.PSIsContainer) { $itemSize = Get-FolderSizeBytesRobo -LiteralPath $_.FullName -ShowHidden $showHidden } else { $itemSize = $_.Length } } catch { Write-Verbose "Err calc size $($_.FullName): $($_.Exception.Message)" }; return $itemSize
+            }
+        }
+    } else {
+        $itemsToProcess = $filteredItems # No size data needed
+    }
+
+    # Sort using the PARSED arguments
+    Write-Verbose "Recursion Depth $currentDepth - Sorting Items..."
+    $items = $itemsToProcess | Sort-Object -Property $parsedSortArgs
+
+} else {
+    Write-Verbose "Recursion Depth $currentDepth - No items found after filtering in path '$currentPath'."
+    # $items remains @()
+}
 
     for ($i = 0; $i -lt $items.Count; $i++) {
         $item = $items[$i]; $isLastItem = ($i -eq $items.Count - 1)
@@ -347,7 +534,7 @@ function Invoke-TreeRecursion {
             if ($ShowSizeParam) { # Use the passed parameter state
                 try {
                     # Calculate size (respecting hidden flag)
-                    $folderSize = (Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force:$showHidden -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum -ErrorAction SilentlyContinue).Sum
+                    $folderSize = Get-FolderSizeBytesRobo -LiteralPath $item.FullName -ShowHidden $showHidden
                     if ($null -eq $folderSize) { $folderSize = 0 } # Handle empty/inaccessible
                     $formattedFolderSize = Format-Bytes $folderSize -Concise
                     # --- Conditional Color ---
@@ -375,7 +562,7 @@ function Invoke-TreeRecursion {
                     IndexCounterRef = $IndexCounterRef
                     DisplayedFoldersRef = $DisplayedFoldersRef
                     DisplayedFilesRef   = $DisplayedFilesRef
-                    # --- Pass down folder count flag state ---
+                    SortPropertyParam = $SortPropertyParam
                     ShowFolderFileCountParam = $ShowFolderFileCountParam
                 }
                 Invoke-TreeRecursion @childParams
@@ -442,8 +629,11 @@ if ($ShowPathInfo.IsPresent) {
 $gciParams = @{ LiteralPath = $BasePath; ErrorAction = 'SilentlyContinue' }
 if ($All.IsPresent) { $gciParams.Force = $true }
 $excludedDirs = $ExcludeFolder
-$topLevelItems = @(Get-ChildItem @gciParams | Where-Object {
-    $item = $_; 
+
+# Get filtered items first (NO Sort-Object Name here anymore)
+$filteredTopLevelItems = @(Get-ChildItem @gciParams | Where-Object {
+    # --- Your existing Where-Object filtering logic ---
+    $item = $_;
     $include = (-not $DirectoryOnly.IsPresent -or $item.PSIsContainer); $excludeDir = $false
     if ($item.PSIsContainer -and ($excludedDirs | Where-Object { $item.Name -like $_ })) { $excludeDir = $true }
     $excludeByFilter = $false
@@ -452,7 +642,50 @@ $topLevelItems = @(Get-ChildItem @gciParams | Where-Object {
         if ($ExcludeExtensionsList -contains $itemExtension) { $excludeByFilter = $true }
     }
     return ($include -and (-not $excludeDir) -and (-not $excludeByFilter))
-} | Sort-Object Name)
+    # --- End of Where-Object logic ---
+}) 
+
+# Initialize $topLevelItems as an empty array
+$itemsToProcessTopLevel = @()
+$topLevelItems = @()
+
+# Only parse and sort if there are items found after filtering
+if ($filteredTopLevelItems.Count -gt 0) {
+    # Call the NEW ConvertTo-SortArgument
+    $parsedTopLevelSortArgs = ConvertTo-SortArgument -InputSortProperty $SortProperty
+    Write-Verbose "Main Script - Parsed Top Level Sort Args: $($parsedTopLevelSortArgs | ConvertTo-Json -Depth 1 -Compress)"
+
+    # Determine if CalculatedSize is needed based on PARSED args OR display flag
+    $needsSizeDataTopLevel = $false
+    if ($ShowSize.IsPresent) { # Display always triggers need
+        $needsSizeDataTopLevel = $true
+         Write-Verbose "Main Script - Size display requested, will ensure size data exists."
+    } elseif ($parsedTopLevelSortArgs | Where-Object { $_ -is [hashtable] -and $_.ContainsKey('Expression') -and $_['Expression'] -eq 'CalculatedSize' }) {
+        # Check if sorting triggers need
+        $needsSizeDataTopLevel = $true
+        Write-Verbose "Main Script - Size sorting detected in parsed arguments, will ensure size data exists."
+    }
+
+    # Add CalculatedSize property IF needed
+    if ($needsSizeDataTopLevel) {
+        Write-Verbose "Main Script - Adding 'CalculatedSize' property to top-level items..."
+         $itemsToProcessTopLevel = $filteredTopLevelItems | Select-Object -Property *, @{
+            Name = 'CalculatedSize'; Expression = {
+                $itemSize = [long]-1; try { if ($_.PSIsContainer) { $itemSize = Get-FolderSizeBytesRobo -LiteralPath $_.FullName -ShowHidden ($All.IsPresent) } else { $itemSize = $_.Length } } catch { Write-Verbose "Err calc size $($_.FullName): $($_.Exception.Message)" }; return $itemSize
+            }
+        }
+    } else {
+        $itemsToProcessTopLevel = $filteredTopLevelItems # No size data needed
+    }
+
+    # Sort using the PARSED arguments
+    Write-Verbose "Main Script - Sorting Top Level Items..."
+    $topLevelItems = $itemsToProcessTopLevel | Sort-Object -Property $parsedTopLevelSortArgs
+
+} else {
+    Write-Verbose "Main Script - No top level items found after filtering."
+    # $topLevelItems remains @()
+}
 
 # 8. Process Top-Level Items and Start Recursion (Tree View)
 Write-Host " "
@@ -511,7 +744,7 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
         if ($ShowSize.IsPresent) { # Use the direct parameter state here
             try {
                 # Calculate size (respecting hidden flag)
-                $folderSize = (Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force:$All.IsPresent -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum -ErrorAction SilentlyContinue).Sum
+                $folderSize = Get-FolderSizeBytesRobo -LiteralPath $item.FullName -ShowHidden ($All.IsPresent)
                 if ($null -eq $folderSize) { $folderSize = 0 } # Handle empty/inaccessible
                 $formattedFolderSize = Format-Bytes $folderSize -Concise
                 # --- Conditional Color ---
@@ -538,7 +771,7 @@ for ($i = 0; $i -lt $topLevelItems.Count; $i++) {
                 IndexCounterRef = $indexRef
                 DisplayedFoldersRef = $displayedFoldersRef
                 DisplayedFilesRef   = $displayedFilesRef
-                # --- Pass down folder count flag state ---
+                SortPropertyParam = $SortProperty
                 ShowFolderFileCountParam = $ShowFolderFileCount.IsPresent
             }
             Invoke-TreeRecursion @recursionParams

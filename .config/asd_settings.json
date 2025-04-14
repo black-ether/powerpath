@@ -8,9 +8,9 @@
     "counter": true,
     "colors": {
       "border": "Blue",
-      "index": "DarkYellow",
+      "index": "Cyan",
       "folder": "Gray",
-      "file": "Cyan"
+      "file": "Blue"
     }
   }
 }
