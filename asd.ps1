@@ -9,7 +9,9 @@ param(
     [switch]$ShowAll,
     [Parameter(HelpMessage = "Sort items by: name, dm (date modified), dc (date created), s (size), t (file type).")]
     [ValidateSet('name', 'dm', 'dc', 's', 't')]
-    [string]$Sort = "name"
+    [string]$Sort = "name",
+    [Alias('help')]
+    [switch]$h 
 )
 
 Import-Module "$PSScriptRoot\Lib\visual_utils\StorageDisplay.psm1"
@@ -27,6 +29,60 @@ if ($null -eq $global:PowerPathLastListedPaths) {
 if (-not $global:PSBoundParameters.ContainsKey('LastListSource')) {
     $global:LastListSource = $null # Or 'none', ''
 }
+
+
+function Show-AsdHelp {
+    # ANSI Escape Codes & Styles
+    $b = "$([char]0x1b)"   # ANSI Escape character
+    $e = "$([char]0x1b)[0m"   # ANSI Reset code
+
+    # Minimal Styles Requested
+    $title = "1;37;41m" # Style for Title: Bold White text on Red background
+    $h1    = "1;30;43m" # Style for H1 headers: Bold Black text on Yellow background
+    $cmd   = "1;33m"    # Style for Commands/Paths: Bold Yellow text
+
+    # --- Help Output ---
+    Write-Host "" # Start with a blank line
+
+    # Use a Here-String for the main content block
+    Write-Host @"
+$b[${title} asd - Auto-Switch Directory ⚡ | Version RED.1 $e
+=================================================================
+$b[${h1}DESCRIPTION:$e
+    Quickly list and jump into directories or open files using 
+    index-based navigation.
+
+$b[${h1}USAGE:$e
+    $b[${cmd}asd$e                     List files/folders with index
+    $b[${cmd}asd <index>$e             cd/open item by index
+    $b[${cmd}asd .. | ~ | - $e         Standard cd-like navigation
+    $b[${cmd}asd <pp_index>$e          Jump to a bookmarked path from PowerPath list
+
+$b[${h1}FLAGS:$e
+    $b[${cmd}-a$e                     Show all (including hidden)
+    $b[${cmd}-df <0|1>$e              Toggle file display (0 = hide, 1 = show)
+    $b[${cmd}-dd <0|1>$e              Toggle directory display (0 = hide, 1 = show)
+    $b[${cmd}-sort <mode>$e           Sort output: dm | dc | t | s | name
+
+$b[${h1}CONFIG:$e
+    Edit $b[${cmd}~/.config/asd_settings.json$e to customize:
+      colors, borders, path/header/footer and file display
+
+$b[${h1}EXAMPLES:$e
+
+    $b[${cmd}asd -a$e                List all items (inc. hidden)
+    $b[${cmd}asd 3$e                 cd into item #3
+    $b[${cmd}asd -sort s$e           Sort by size (largest first)
+
+=================================================================
+MIT License (c) 2025 Black-Ether (JoJo)
+"@
+}
+if ($h) {
+    Show-AsdHelp
+    exit
+}
+
 
 # Load or initialize config
 $defaultConfig = [PSCustomObject]@{
