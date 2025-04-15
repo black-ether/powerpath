@@ -56,9 +56,12 @@ if ($Command -eq 'ls') {
 
 Set-Variable -Name 'appName' -Value 'PowerPath' -Option ReadOnly -Description 'Application name used for file naming and messages'
 $storageDir = $PSScriptRoot
-$dataFile = Join-Path $storageDir "pp_list.csv"
-$loaderScriptPath = Join-Path $storageDir "pp_loader.ps1"
-Import-Module -Name (Join-Path $PSScriptRoot 'Lib\help' 'PP.Help.psm1') -Force
+$dataFile = Join-Path -Path $storageDir -ChildPath "pp_list.csv"
+$loaderScriptPath = Join-Path -Path $storageDir -ChildPath "pp_loader.ps1"
+
+$helpModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\help'
+$helpModulePath = Join-Path -Path $helpModuleDir -ChildPath 'PP.Help.psm1'
+Import-Module -Name $helpModulePath -Force
 
 # --- Configuration Loading ---
 $configFileName = "pp_settings.json"
@@ -510,7 +513,7 @@ function Format-PowerPathListRow {
     $indexWidth = 2
     $nameWidth = 13
     $sizeWidth = 7
-    $pathWidth = 40
+    $pathWidth = 10
 
     switch ($ColorMode) {
         1 { # No Color Mode
@@ -602,7 +605,14 @@ function Format-PowerPathListRow {
             # Path part
             if ($showPathColumn) {
                 $pathContent = " {0,-$pathWidth}" -f $Path
-                $parts += if ($c4) { "$b[${c4}m${pathContent}$e" } else { $pathContent }
+
+                $userHome = [Environment]::GetFolderPath('UserProfile')
+                $maskedPath = $pathContent -replace [regex]::Escape($userHome), "~"
+
+                # $parts += if ($c4) { "$b[${c4}m${pathContent}  $e" } else { $pathContent }
+                $parts += if ($c4) { "$b[${c4}m${maskedPath}$e" } else { $maskedPath }
+
+                
             }
 
             return $parts -join "" # Concatenate colored parts directly
@@ -680,7 +690,9 @@ switch ($Command.ToLower()) {
 
                 # Output success message
                 if ($PSBoundParameters.ContainsKey('Group')) {
-                    Write-Host "Added: $resolvedPath to group '$Group' (file: $targetDataFile)"
+                    $userHome = [Environment]::GetFolderPath('UserProfile')
+                    $maskedFile = $targetDataFile -replace [regex]::Escape($userHome), "~"
+                    Write-Host "Added: $resolvedPath to group '$Group' (file: $maskedFile)"
                 } else {
                     Write-Host "Added: $resolvedPath to default storage (file: $targetDataFile)"
                 }

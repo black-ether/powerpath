@@ -46,6 +46,8 @@ function Show-AsdHelp {
     $h1    = "1;30;43m" # Style for H1 headers: Bold Black text on Yellow background
     $cmd   = "1;33m"    # Style for Commands/Paths: Bold Yellow text
 
+    $hconfigPath = "$PSScriptRoot\.config\asd_settings.json"
+
     # --- Help Output ---
     Write-Host "" # Start with a blank line
 
@@ -67,7 +69,7 @@ $b[${h1}FLAGS:$e
     $b[${cmd}-a$e                     Show all (including hidden)
     $b[${cmd}-df <0|1>$e              Toggle file display (0 = hide, 1 = show)
     $b[${cmd}-dd <0|1>$e              Toggle directory display (0 = hide, 1 = show)
-    $b[${cmd}-sort <mode>$e           Sort output. Key: 
+    $b[${cmd}-sort <mode>$e           Sort output. Keys: 
 
                             - s: Size
                             - t : File Extension      
@@ -77,7 +79,7 @@ $b[${h1}FLAGS:$e
                             - dm, dmd: Date Modified Ascending, Descending (Default)
 
 $b[${h1}CONFIG:$e
-    Edit $b[${cmd}~/.config/asd_settings.json$e to customize:
+    Edit $b[${cmd} $hconfigPath $e to customize:
       colors, borders, path/header/footer and file display
 
 $b[${h1}EXAMPLES:$e

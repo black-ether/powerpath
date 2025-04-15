@@ -68,8 +68,10 @@ param(
     [Alias('h')]
     [switch]$Help
 )
-Import-Module -Name (Join-Path $PSScriptRoot 'Lib\help' 'DSA.Help.psm1') -Force
 
+$helpModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\help'
+$helpModulePath = Join-Path -Path $helpModuleDir -ChildPath 'DSA.Help.psm1'
+Import-Module -Name $helpModulePath -Force
 function Get-DSAColorConfigPath {
     # Determine the script's root directory
     $scriptRoot = $PSScriptRoot
@@ -114,13 +116,54 @@ function Load-DSAColorSettings {
     } else { Write-Verbose "Config not found at $configPath. Creating."; Save-DSAColorSettings -Settings $DefaultSettings; return $DefaultSettings.Clone() }
 }
 function Save-DSAColorSettings {
-    param([Parameter(Mandatory=$true)][hashtable]$Settings)
-    $configPath = Get-DSAColorConfigPath; if (-not $configPath) { return }
-    $psd1Content = "@{"
-    $Settings.GetEnumerator() | Sort-Object Name | ForEach-Object { $escapedValue = $_.Value -replace "'", "''"; $psd1Content += "`n    '$($_.Name)' = '$($escapedValue)'" }
-    $psd1Content += "`n}"
-    try { Set-Content -Path $configPath -Value $psd1Content -Encoding UTF8 -ErrorAction Stop; Write-Verbose "Saved color settings to $configPath" }
-    catch { Write-Warning "Failed to save color settings to '$configPath': $($_.Exception.Message)" }
+    param(
+        [Parameter(Mandatory=$true)]
+        [hashtable]$Settings
+    )
+    $configPath = Get-DSAColorConfigPath
+    if (-not $configPath) { return }
+
+    $lines = @()
+    $lines += "@{" # Start of hashtable definition
+
+    # Iterate through settings, sort by key name for consistent output
+    $Settings.GetEnumerator() | Sort-Object Name | ForEach-Object {
+        $key = $_.Name
+        $value = $_.Value
+        $formattedValueString = "" 
+
+        # Check the type of the value and format accordingly for PSD1 syntax
+        if ($value -is [string]) {
+            # Strings need surrounding single quotes, and internal single quotes escaped (' -> '')
+            $escapedValue = $value -replace "'", "''"
+            $formattedValueString = "'$escapedValue'"
+        }
+        elseif ($value -is [bool]) {
+            # Booleans should be written as $true or $false literals
+            $formattedValueString = if ($value) { '$true' } else { '$false' }
+        }
+        elseif ($value -is [numeric]) {
+            # Use number directly
+            $formattedValueString = $value
+       }
+       # Add more elseif conditions here if you store other types like arrays (@()) etc.
+       else {
+            Write-Warning "Unsupported data type '$($value.GetType().FullName)' for key '$key' in Save-DSAColorSettings. Saving as string."
+            $escapedValue = "$value" -replace "'", "''" # Convert to string and escape
+            $formattedValueString = "'$escapedValue'"
+       }
+
+        $lines += "    '$key' = $formattedValueString"
+    }
+    $lines += "}" 
+    $psd1Content = $lines -join [System.Environment]::NewLine
+    try {
+        # Save the generated content to the file
+        Set-Content -Path $configPath -Value $psd1Content -Encoding UTF8 -ErrorAction Stop
+        Write-Verbose "Saved color settings to $configPath"
+    } catch {
+        Write-Warning "Failed to save color settings to '$configPath': $($_.Exception.Message)"
+    }
 }
 function Get-FolderSizeBytesRobo {
     param (
@@ -400,7 +443,14 @@ $DefaultColors = @{
 
 # --- Load or Initialize Color Settings ---
 $ColorSettings = Load-DSAColorSettings -DefaultSettings $DefaultColors
-$AddTrailingSlash = $ColorSettings.slash
+try {
+    # Attempt conversion - this handles strings like "true", "false" (case-insensitive) and numbers 0, 1
+    $slash = [System.Convert]::ToBoolean($ColorSettings.slash)
+} catch {
+    # If conversion fails (e.g., value was something else), default to false and warn
+    Write-Warning "Could not convert configuration value '$($ColorSettings.slash)' for 'slash' setting to Boolean. Defaulting to \$false."
+    $slash = $true
+}
 
 # --- Handle Parameter Sets ---
 if ($PSCmdlet.ParameterSetName -eq 'Reset') {
@@ -415,49 +465,89 @@ if ($PSCmdlet.ParameterSetName -eq 'Reset') {
 # --- Process -Color Parameter ---
 $colorsWereChanged = $false
 if ($PSBoundParameters.ContainsKey('Color')) {
-    if ($Color.Count % 2 -ne 0) { Write-Warning "Odd number of -Color args. Requires pairs." }
-    else { $tempSettings = $ColorSettings.Clone(); $changeApplied = $false
-        for ($i = 0; $i -lt $Color.Count; $i += 2) { $element = $Color[$i].ToLower(); $userInputCode = $Color[$i+1]
+    if ($Color.Count % 2 -ne 0) {
+        Write-Warning "Odd number of -Color args. Requires key-value pairs (e.g., -Color @('file', '1;33', 'slash', 'true'))."
+    } else {
+        $tempSettings = $ColorSettings.Clone()
+        $changeApplied = $false
+        for ($i = 0; $i -lt $Color.Count; $i += 2) {
+            $element = $Color[$i].ToLower() # Key (e.g., 'file', 'slash')
+            $userInput = $Color[$i+1]     # Value (e.g., '1;33', 'false')
+
             if ($tempSettings.ContainsKey($element)) {
-                $finalCodeToUse = $null
-                $isValidFormat = $false
+                $newValue = $null          # Variable to hold the final value to be stored
+                $isValidInput = $false     # Flag to track if input is valid for the key type
 
-                if ($userInputCode -match '^[\d;]+$') {
-                    # It's the simplified format (e.g., "2;3;90") - wrap it
-                    $finalCodeToUse = "$([char]0x1b)[${userInputCode}m"
-                    $isValidFormat = $true
-                    Write-Verbose "Interpreted simplified code '$userInputCode' as '$finalCodeToUse' for element '$element'"
-                }
-                # Check if user provided the full format already
-                elseif ($userInputCode -match '^(\e\[|\$?\(\s*\[char\]0x1b\s*\)\[).+m$') {
-                    # It's the full ANSI format - use as is
-                    $finalCodeToUse = $userInputCode
-                    $isValidFormat = $true
-                     Write-Verbose "Using provided full ANSI code '$userInputCode' for element '$element'"
-                }
-                # Handle invalid formats
-                else {
-                    Write-Warning "Invalid format '$userInputCode' for '$element'. Expected digits/semicolons (e.g., '1;31') or full ANSI sequence (e.g., '$([char]0x1b)[1;31m')."
-                }
-
-                # If a valid format was found, apply the change if necessary
-                if ($isValidFormat -and $null -ne $finalCodeToUse) {
-                    if ($tempSettings[$element] -ne $finalCodeToUse) {
-                        $tempSettings[$element] = $finalCodeToUse
-                        $changeApplied = $true
-                        Write-Verbose "Color staged for update: $element = $finalCodeToUse"
+                # --- Handle 'slash' key specifically ---
+                if ($element -eq 'slash') {
+                    if ($userInput -match '^(?i)(true|false)$') { # Case-insensitive match for true/false
+                        try {
+                            $newValue = [System.Convert]::ToBoolean($userInput)
+                            $isValidInput = $true # Set flag for valid boolean input
+                            Write-Verbose "Interpreted boolean value '$userInput' as '$newValue' for element '$element'"
+                        } catch {
+                            Write-Warning "Failed to convert '$userInput' to boolean for '$element'."
+                        }
                     } else {
-                         Write-Verbose "Color for '$element' is already set to '$finalCodeToUse'. No change needed."
+                        Write-Warning "Invalid value '$userInput' for '$element'. Expected 'true' or 'false'."
                     }
                 }
-            } else {
-                Write-Warning "Unknown color element '$($Color[$i])'. Allowed elements: $($ColorSettings.Keys | Sort-Object | Out-String). Check -Help for details."
+                # --- ELSE: Handle all other keys (assumed to be colors) ---
+                else {
+                    # --- Use CORRECT variable names $userInput, $newValue, $isValidInput ---
+                    if ($userInput -match '^[\d;]+$') { # Check $userInput
+                        # Simplified format (e.g., "1;33") - wrap it
+                        $newValue = "$([char]0x1b)[${userInput}m" # Assign to $newValue, use $userInput
+                        $isValidInput = $true                   # Set flag for valid color input
+                        Write-Verbose "Interpreted simplified code '$userInput' as '$newValue' for element '$element'"
+                    }
+                    elseif ($userInput -match '^(\e\[|\$?\(\s*\[char\]0x1b\s*\)\[).+m$') { # Check $userInput
+                        # Full ANSI format - use as is
+                        $newValue = $userInput                  # Assign to $newValue, use $userInput
+                        $isValidInput = $true                   # Set flag for valid color input
+                        Write-Verbose "Using provided full ANSI code '$userInput' for element '$element'"
+                    }
+                    else {
+                        # Invalid format for a color
+                        Write-Warning "Invalid format '$userInput' for color element '$element'. Expected digits/semicolons (e.g., '1;31') or full ANSI sequence (e.g., '$([char]0x1b)[1;31m')." # Use $userInput
+                    }
+                    # --- End Variable Name Fixes ---
+                }
+
+                # --- Apply the change IF input was valid AND value is different ---
+                # --- This check IS necessary ---
+                if ($isValidInput -and $null -ne $newValue) {
+                    if (-not $tempSettings.ContainsKey($element) -or $tempSettings[$element] -ne $newValue) {
+                        $tempSettings[$element] = $newValue # Store the boolean OR the string
+                        $changeApplied = $true
+                        Write-Verbose "Setting staged for update: $element = $newValue"
+                    } else {
+                         Write-Verbose "Setting for '$element' is already '$($tempSettings[$element])'. No change needed."
+                    }
+                } # End if ($isValidInput...)
+
+            } else { # Key not found
+                 Write-Warning "Unknown setting element '$($Color[$i])'. Allowed elements: $($ColorSettings.Keys | Sort-Object | Out-String)."
+            }
+        } # End for loop
+
+        # If any changes were applied, update the main settings and flag for saving
+        if ($changeApplied) {
+            $ColorSettings = $tempSettings
+            $colorsWereChanged = $true
+            # Update the $slash variable immediately if it was changed
+            if ($tempSettings.ContainsKey('slash')) {
+                 try { $slash = [System.Convert]::ToBoolean($tempSettings.slash) } catch { $slash = $false } # Re-apply conversion robustness
             }
         }
-        if($changeApplied) { $ColorSettings = $tempSettings; $colorsWereChanged = $true }
+    } # End else (even number of args)
+
+    # Save if changes were made
+    if ($colorsWereChanged) {
+        Write-Verbose "Saving updated settings."
+        Save-DSAColorSettings -Settings $ColorSettings
     }
-    if ($colorsWereChanged) { Write-Verbose "Saving updated colors."; Save-DSAColorSettings -Settings $ColorSettings }
-}
+} # End if ($PSBoundParameters.ContainsKey('Color'))
 
 # --- Define a unique marker for variables created by dsa ---
 $Script:DSAVariableMarker = "DSAVariable"
@@ -481,7 +571,7 @@ function Invoke-TreeRecursion {
         [object[]]$SortPropertyParam,
         [ref]$DisplayedFoldersRef,
         [ref]$DisplayedFilesRef,
-        [bool]$AddTrailingSlashToFolders
+        [bool]$slash
     )
 
     $excludedDirs = $ExcludeFolder
@@ -558,7 +648,7 @@ function Invoke-TreeRecursion {
 
         # --- Original Display Logic ---
         if ($item.PSIsContainer) {
-            $folderSuffix = if ($AddTrailingSlashToFolders -and (($currentDepth + 1) -le $maxDepth)) { "/" } else { "" }
+            $folderSuffix = if ($slash -and (($currentDepth + 1) -le $maxDepth)) { "/" } else { "" }
             $namePart = "$($LocalColorSettings['folderS'])$($item.Name)$folderSuffix$($localAnsiReset)" # folderS color
             $folderCountPart = ""; if ($ShowFolderFileCountParam) {
                  $countParams = @{ LiteralPath = $item.FullName; ErrorAction = 'SilentlyContinue' }; if ($showHidden) { $countParams.Force = $true }
@@ -593,7 +683,7 @@ function Invoke-TreeRecursion {
                     ShowSizeParam = $ShowSizeParam; IndexCounterRef = $IndexCounterRef
                     DisplayedFoldersRef = $DisplayedFoldersRef; DisplayedFilesRef = $DisplayedFilesRef
                     SortPropertyParam = $SortPropertyParam; ShowFolderFileCountParam = $ShowFolderFileCountParam
-                    ShowMetaDataParameter = $ShowMetaDataParameter; slah = $AddTrailingSlashToFolders
+                    ShowMetaDataParameter = $ShowMetaDataParameter; slash = $slash
                     # GroupBy parameter is intentionally omitted
                 }
                 Invoke-TreeRecursion @childParams
@@ -774,7 +864,7 @@ if ($filteredTopLevelItems.Count -gt 0) {
 
 # 8. Process Top-Level Items and Start Recursion (Tree View)
 $rootFolderName = Split-Path -Path $BasePath -Leaf
-if ($AddTrailingSlash) {
+if ($slash) {
     $rootFolderName += "/"
 }
 Write-Host ""
@@ -842,7 +932,7 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
                 # --- Display item ---
                 if ($item.PSIsContainer) {
                     $Script:displayedFolders++
-                    $folderSuffix = if ($AddTrailingSlash -and ($MaxDepth -ge 1)) { "/" } else { "" }
+                    $folderSuffix = if ($slash -and ($MaxDepth -ge 1)) { "/" } else { "" }
                     $namePart = "$($ColorSettings['folderM'])$($item.Name)$folderSuffix$($AnsiReset)" # folderM color
                     $folderCountPart = ""; if ($ShowFolderFileCount.IsPresent) { $countParams = @{ LiteralPath = $item.FullName; ErrorAction = 'SilentlyContinue' }; if ($All.IsPresent) { $countParams.Force = $true }; $filesCount = (Get-ChildItem @countParams -File).Count; $dirsCount = (Get-ChildItem @countParams -Directory).Count; $folderCountPart = " $($ColorSettings['meta'])[$($filesCount)/$($dirsCount) | F/D]$AnsiReset" }
                     $folderSizePart = ""; if ($ShowSize.IsPresent) { try { $folderSize = if ($item.PSObject.Properties['CalculatedSize']) { $item.CalculatedSize } else { Get-FolderSizeBytesRobo -LiteralPath $item.FullName -ShowHidden ($All.IsPresent) }; if ($null -eq $folderSize) { $folderSize = 0 }; $formattedFolderSize = Format-Bytes $folderSize -Concise; $sizeColor = if ($folderSize -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['meta'] }; $folderSizePart = " $sizeColor$formattedFolderSize$AnsiReset" } catch { Write-Verbose "Size err: $($_.Exception.Message)" } }
@@ -862,7 +952,7 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
                             ShowSizeParam = $ShowSize.IsPresent; IndexCounterRef = $indexRef
                             DisplayedFoldersRef = $displayedFoldersRef; DisplayedFilesRef = $displayedFilesRef
                             SortPropertyParam = $SortProperty; ShowFolderFileCountParam = $ShowFolderFileCount.IsPresent
-                            ShowMetaDataParameter = $ShowMetaData.IsPresent; slah = $AddTrailingSlash
+                            ShowMetaDataParameter = $ShowMetaData.IsPresent; slash = $slash
                             # GroupBy intentionally omitted
                         }
                         Invoke-TreeRecursion @recursionParams
@@ -903,7 +993,7 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
             # --- Original Display Logic ---
             if ($item.PSIsContainer) {
                 $Script:displayedFolders++
-                $folderSuffix = if ($AddTrailingSlash -and ($MaxDepth -ge 1)) { "/" } else { "" }
+                $folderSuffix = if ($slash -and ($MaxDepth -ge 1)) { "/" } else { "" }
                 $namePart = "$($ColorSettings['folderM'])$($item.Name)$folderSuffix$($AnsiReset)" # folderM color
                 $folderCountPart = ""; if ($ShowFolderFileCount.IsPresent) { $countParams = @{ LiteralPath = $item.FullName; ErrorAction = 'SilentlyContinue' }; if ($All.IsPresent) { $countParams.Force = $true }; $filesCount = (Get-ChildItem @countParams -File).Count; $dirsCount = (Get-ChildItem @countParams -Directory).Count; $folderCountPart = " $($ColorSettings['meta'])[$($filesCount)/$($dirsCount) | F/D]$AnsiReset" }
                 $folderSizePart = ""; if ($ShowSize.IsPresent) { try { $folderSize = if ($item.PSObject.Properties['CalculatedSize']) { $item.CalculatedSize } else { Get-FolderSizeBytesRobo -LiteralPath $item.FullName -ShowHidden ($All.IsPresent) }; if ($null -eq $folderSize) { $folderSize = 0 }; $formattedFolderSize = Format-Bytes $folderSize -Concise; $sizeColor = if ($folderSize -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['meta'] }; $folderSizePart = " $sizeColor$formattedFolderSize$AnsiReset" } catch { Write-Verbose "Size err: $($_.Exception.Message)" } }
@@ -923,7 +1013,7 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
                         ShowSizeParam = $ShowSize.IsPresent; IndexCounterRef = $indexRef
                         DisplayedFoldersRef = $displayedFoldersRef; DisplayedFilesRef = $displayedFilesRef
                         SortPropertyParam = $SortProperty; ShowFolderFileCountParam = $ShowFolderFileCount.IsPresent
-                        ShowMetaDataParameter = $ShowMetaData.IsPresent; slash = $AddTrailingSlash
+                        ShowMetaDataParameter = $ShowMetaData.IsPresent; slash = $slash
                         # GroupBy intentionally omitted
                     }
                     Invoke-TreeRecursion @recursionParams
@@ -971,13 +1061,11 @@ if ($ShowPathInfo.IsPresent) {
         }
 
         # Format and Print Info Block
-        $separator = "$($ColorSettings['line'])-----------$($AnsiReset)"
         $infoColor = $ColorSettings['meta']
         $line1 = "$infoColor`[ Folders $($Script:displayedFolders)/$totalFolders ]$($AnsiReset)"
         $line1 += "  $infoColor`[ Files $($Script:displayedFiles)/$totalFiles ]$($AnsiReset)"
         $line1 += "  $infoColor`[ Size : $formattedTotalSize ]$($AnsiReset)"
         $line2 = "$infoColor`[ Excluded Files: $excludedFilesSummary ]$($AnsiReset)"
-        Write-Host $separator
         Write-Host $line1
         Write-Host $line2
 
