@@ -277,10 +277,10 @@ function Format-ItemList {
     # Create structured objects instead of just strings
     $structuredItems = foreach ($i in 0..($Items.Count-1)) {
         $itemObject = $Items[$i]
-        $indexStr = "[$($i+1)]" # Don't pad here, we'll handle spacing later
+        $indexStr = "[$($i+1)]"
         $name = $itemObject.Name
 
-        # --- Truncation logic (keep as is) ---
+        # --- Truncation logic ---
         $visualWidth = Get-VisualWidth $name
         $hasWideChars = $visualWidth -gt $name.Length
         $maxVisualWidth = if ($hasWideChars) { 14 } else { 17 } # Adjusted slightly based on original logic intention
@@ -348,8 +348,6 @@ function Get-FormattedRows {
             }
             else {
                  # Add a null or placeholder if needed for alignment in the last row,
-                 # or handle missing items in the writing loop later.
-                 # Let's handle it in the writing loop for simplicity.
             }
         }
          if ($rowItems.Count -gt 0) {
@@ -391,7 +389,7 @@ function Write-FormattedColumns {
 }
 
 function Write-FormattedListDisplay {
-    [CmdletBinding()] # Good practice for advanced functions
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [System.Collections.IList]$ItemsToDisplay, # Use IList for better type handling of arrays/lists
@@ -411,6 +409,14 @@ function Write-FormattedListDisplay {
         [Parameter(Mandatory=$false)]
         [bool]$ShowCounter = $true,
 
+        [Parameter(Mandatory=$false)]
+        [ValidateSet("auto", "fixed")]
+        [string]$LayoutMode = "auto",
+
+        [Parameter(Mandatory=$false)]
+        [ValidateRange(1,4)]
+        [int]$FixedColumns = 1,
+
         # Optional parameters for customization
         [string]$BorderColor = "Blue",
         [string]$IndexColor = "DarkYellow",
@@ -418,19 +424,98 @@ function Write-FormattedListDisplay {
         [string]$FileColor = "Cyan",
         [bool]$ShowBorder = $true,
         [int]$MaxWindowWidth = 120 # Max width to consider for layout
+   
     )
 
-    # --- Start of logic moved from asd.ps1 ---
-
+    # --- Display Header ---
     if ($ItemsToDisplay -and $ItemsToDisplay.Count -gt 0) { # Check if list is not null and has items
         $windowWidth = [Math]::Min([Console]::WindowWidth, $MaxWindowWidth)
 
-        # Get structured data and layout info using existing helper
-        $formatResult = Format-ItemList -Items $ItemsToDisplay -WindowWidth $windowWidth
-        # $structuredItems = $formatResult.StructuredItems # Not directly needed if Get-FormattedRows uses the result
-        $columnCount = $formatResult.ColumnCount
-        $totalWidthPerItem = $formatResult.TotalWidthPerItem # Width allocated per item
+            # --- >>> NEW SECTION: Determine Layout Based on Mode <<< ---
+        $columnCount = 0
+        $totalWidthPerItem = 0
+        $formattedRows = @()
+        $structuredItems = @() # May need this depending on how we structure
 
+        if ($LayoutMode -eq "fixed") {
+            # --- FIXED COLUMN LOGIC ---
+            $columnCount = $FixedColumns
+            $maxIndexLength = "[$($ItemsToDisplay.Count)]".Length
+
+            # Calculate the total width available for each item column slot
+            # $effectiveContentWidth = $windowWidth
+            # if ($ShowBorder) {
+      
+            #     $effectiveContentWidth = $windowWidth - 4 # Seems high, maybe just -2 for │ and │? Let's assume -2 for now.
+                                        
+            # }
+
+            # Calculate width PER item slot based on fixed columns
+            $totalWidthPerItem = [Math]::Floor($windowWidth / $columnCount)
+            # Calculate max name length *within* that slot
+            $maxAllowedNameLength = $totalWidthPerItem - $maxIndexLength - 1 # Subtract index width and 1 space
+            if ($maxAllowedNameLength -lt 1) { $maxAllowedNameLength = 1 } # Ensure at least 1 char for name
+
+            # --- Create Structured Items (Similar to Format-ItemList but with calculated MaxNameLength) ---
+            $tempStructuredItems = foreach ($i in 0..($ItemsToDisplay.Count-1)) {
+                $itemObject = $ItemsToDisplay[$i]
+                $indexStr = "[$($i+1)]"
+                $name = $itemObject.Name
+
+                # --- Truncation logic (copied/adapted from Format-ItemList) ---
+                $visualWidth = Get-VisualWidth $name
+                # Use $maxAllowedNameLength calculated above for truncation target
+                $ellipsisWidth = Get-VisualWidth ".." # Usually 2 or 3 depending on font
+
+                if ($visualWidth -gt $maxAllowedNameLength) {
+                    $truncated = ""
+                    $currentWidth = 0
+                    $remainingWidth = $maxAllowedNameLength - $ellipsisWidth # Space before ellipsis
+                    if ($remainingWidth -lt 0) {$remainingWidth = 0} # Handle edge case
+
+                    foreach ($char in $name.ToCharArray()) {
+                        $charWidth = Get-CharWidth $char
+                        if ($currentWidth + $charWidth -le $remainingWidth) {
+                            $truncated += $char
+                            $currentWidth += $charWidth
+                        } else { break }
+                    }
+                    $truncatedName = $truncated + ".."
+                } else {
+                    $truncatedName = $name
+                }
+
+                # Output structure per item
+                [PSCustomObject]@{
+                    IndexString    = $indexStr
+                    NameString     = $truncatedName
+                    IsDirectory    = $itemObject.PSIsContainer
+                    OriginalItem   = $itemObject
+                    MaxIndexLength = $maxIndexLength
+                    MaxNameLength  = $maxAllowedNameLength # Store the calculated max length for this item
+                }
+            }
+            $structuredItems = $tempStructuredItems # Assign to the variable used later
+
+            # --- Arrange into Rows (using Get-FormattedRows logic) ---
+            $formatResultForRows = @{
+                StructuredItems   = $structuredItems
+                ColumnCount       = $columnCount
+                TotalWidthPerItem = $totalWidthPerItem
+            }
+            $formattedRows = Get-FormattedRows @formatResultForRows # Reuse Get-FormattedRows
+
+        } else {
+            # --- AUTO COLUMN LOGIC (Existing Code) ---
+ 
+            $formatResult = Format-ItemList -Items $ItemsToDisplay -WindowWidth $windowWidth
+            $structuredItems = $formatResult.StructuredItems # Extract structured items
+            $columnCount = $formatResult.ColumnCount
+            $totalWidthPerItem = $formatResult.TotalWidthPerItem # Width allocated per item
+
+            # Get the structured rows for display using existing helper
+            $formattedRows = Get-FormattedRows @formatResult # Pass hashtable via splatting
+        }
         # Calculate total width needed *inside* the border
         $maxContentWidth = $totalWidthPerItem * $columnCount
 
@@ -445,9 +530,6 @@ function Write-FormattedListDisplay {
             $verticalBorder = "│"
         }
         # --- End Border handling ---
-
-        # Get the structured rows for display using existing helper
-        $formattedRows = Get-FormattedRows @formatResult # Pass hashtable via splatting
 
         # --- Display output ---
         if ($ShowBorder) {

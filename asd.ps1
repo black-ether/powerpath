@@ -102,6 +102,8 @@ $defaultConfig = [PSCustomObject]@{
     display = [PSCustomObject]@{
         files       = 1
         directories = 1
+        layoutMode = "fixed"
+        "fixedColumns"= 3
         showBorder  = $true
         showpath     = $true
         showsize     = $true
@@ -271,5 +273,7 @@ if ($targetPath) {
                             -FileColor $config.display.colors.file `
                             -ShowBorder $config.display.showBorder `
                             -ShowSize $config.display.showsize `
-                            -ShowCounter $config.display.counter
+                            -ShowCounter $config.display.counter `
+                            -LayoutMode $config.display.layoutMode `
+                            -FixedColumns $config.display.fixedColumns
 }
