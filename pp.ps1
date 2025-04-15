@@ -30,21 +30,45 @@ param(
 
     [Parameter(Mandatory = $false, ParameterSetName = 'List')]
     [ValidateSet(1, 2, 3)]
-    [int]$ColorMode
+    [int]$ColorMode,
+
+    [Parameter(Mandatory = $true, ParameterSetName = 'HelpSwitch')]
+    [Alias('h')]
+    [switch]$Help,
+
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$RemainingArgs
 )
+if ($Help) {
+    # Check if the first remaining argument is 'web'
+    if ($RemainingArgs -and $RemainingArgs[0] -eq 'web') {
+        Start-Process 'https://github.com/black-ether'
+        exit
+    } else {
+        $Command = 'Help'
+    }
+}
+
 if ($Command -eq 'ls') {
     $Command = 'List'
 }
+
 
 Set-Variable -Name 'appName' -Value 'PowerPath' -Option ReadOnly -Description 'Application name used for file naming and messages'
 $storageDir = $PSScriptRoot
 $dataFile = Join-Path $storageDir "pp_list.csv"
 $loaderScriptPath = Join-Path $storageDir "pp_loader.ps1"
+Import-Module -Name (Join-Path $PSScriptRoot 'Lib\help' 'PP.Help.psm1') -Force
 
 # --- Configuration Loading ---
 $configFileName = "pp_settings.json"
-$scriptConfPath = Join-Path $PSScriptRoot ".config" $configFileName
-$currentDirConfPath = Join-Path $PWD ".config" $configFileName
+
+# Correctly build paths using nested Join-Path for compatibility
+$scriptConfPath = Join-Path -Path $PSScriptRoot -ChildPath ".config"
+$scriptConfPath = Join-Path -Path $scriptConfPath -ChildPath $configFileName
+
+$currentDirConfPath = Join-Path -Path $PWD -ChildPath ".config"
+$currentDirConfPath = Join-Path -Path $currentDirConfPath -ChildPath $configFileName
 
 $configFilePath = if (Test-Path $scriptConfPath) {
     $scriptConfPath
@@ -58,11 +82,11 @@ $configFilePath = if (Test-Path $scriptConfPath) {
 $powerpathConfig = $null
 
 $defaultConfig = [PSCustomObject]@{
-    ColorMode    = 1
-    DisplaySize  = $true
-    DisplayPath  = $true
-    SimpleColors = [PSCustomObject]@{ EvenRow = '30;106'; OddRow = '7;30;46' }
-    AdvancedColors = [PSCustomObject]@{
+        ColorMode    = 1
+        DisplaySize  = $true
+        DisplayPath  = $true
+        SimpleColors = [PSCustomObject]@{ EvenRow = '30;106'; OddRow = '7;30;46' }
+        AdvancedColors = [PSCustomObject]@{
         EvenRow = [PSCustomObject]@{ Index = '1;41'; Name = '30;1;43'; Size = '44;90'; Path = '44;90' }
         OddRow  = [PSCustomObject]@{ Index = '1;101'; Name = '30;1;103'; Size = '90;104'; Path = '90;104' }
     }
@@ -73,7 +97,6 @@ if ($configFilePath -and (Test-Path $configFilePath)) {
         $powerpathConfig = Get-Content -Raw -Path $configFilePath | ConvertFrom-Json -ErrorAction Stop
         Write-Debug "Loaded configuration from: $configFilePath"
 
-        # --- Add these checks for robustness ---
         # Ensure loaded config has the display properties, add if missing using defaults
         if (-not $powerpathConfig.PSObject.Properties.Name.Contains('DisplaySize')) {
              Write-Verbose "Configuration file '$configFilePath' is missing 'DisplaySize'. Using default $($defaultConfig.DisplaySize)."
@@ -83,19 +106,19 @@ if ($configFilePath -and (Test-Path $configFilePath)) {
              Write-Verbose "Configuration file '$configFilePath' is missing 'DisplayPath'. Using default $($defaultConfig.DisplayPath)."
              $powerpathConfig | Add-Member -MemberType NoteProperty -Name 'DisplayPath' -Value $defaultConfig.DisplayPath
         }
-         # --- End of added checks ---
 
     } catch {
         Write-Warning "Error reading or parsing configuration file '$configFilePath': $_. Using default configuration."
-        $powerpathConfig = $defaultConfig # Use the complete default structure
+        $powerpathConfig = $defaultConfig
     }
 } else {
-     # Config file not found message should be handled by your earlier logic determining $configFilePath
      Write-Verbose "Configuration file not found or specified path invalid. Using default configuration values."
-     $powerpathConfig = $defaultConfig # Use the complete default structure
+     $powerpathConfig = $defaultConfig
 }
 # --- End Configuration Loading ---
 
+# Example of how to call it (optional, just for testing)
+# Show-Help-Minimal
 function Test-IsValidVariableName {
     param([string]$Name)
     return (![string]::IsNullOrEmpty($Name)) -and ($Name -match '^[a-zA-Z_][a-zA-Z0-9_-]*$')
@@ -538,11 +561,28 @@ function Format-PowerPathListRow {
             $c4 = $colors.PSObject.Properties['Path'].Value  # Path Color
 
             # Build the colored string segment by segment
-            $c1 = $colors.PSObject.Properties['Index']?.Value
-            $c2 = $colors.PSObject.Properties['Name']?.Value
-            $c3 = if ($showSizeColumn) { $colors.PSObject.Properties['Size']?.Value } else { $null }
-            $c4 = if ($showPathColumn) { $colors.PSObject.Properties['Path']?.Value } else { $null }
+            $indexProperty = $colors.PSObject.Properties['Index']
+            $c1 = if ($null -ne $indexProperty) { $indexProperty.Value } else { $null }
 
+            $nameProperty = $colors.PSObject.Properties['Name']
+            $c2 = if ($null -ne $nameProperty) { $nameProperty.Value } else { $null }
+
+            $c3 = $null # Initialize to null
+            if ($showSizeColumn) {
+                $sizeProperty = $colors.PSObject.Properties['Size']
+                if ($null -ne $sizeProperty) {
+                    $c3 = $sizeProperty.Value
+                }
+                # If $sizeProperty is null, $c3 remains $null from initialization
+            }            
+            $c4 = $null # Initialize to null
+            if ($showPathColumn) {
+                $pathProperty = $colors.PSObject.Properties['Path']
+                if ($null -ne $pathProperty) {
+                    $c4 = $pathProperty.Value
+                }
+                # If $pathProperty is null, $c4 remains $null from initialization
+            }
             $parts = @()
 
             # Index part
@@ -1023,12 +1063,11 @@ switch ($Command.ToLower()) {
         }
     }
     'help' {
-        Write-Host "Help information to be added."
+        Show-Help
+        exit 0
     }
     Default {
-        # Short help info for default behavior
-        Write-Host "Usage: pp [command] <flag>"
-        Write-Host "Available commands: Add, List, Remove, Rename, Help"
-        Write-Host "Type 'pp help' for detailed help."
+        Show-MinimalHelp
+        exit 0
     }
 }
