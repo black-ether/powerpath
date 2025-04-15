@@ -26,8 +26,14 @@ function Get-DirectoryContents {
         [PSCustomObject]$Configuration,
 
         [Parameter()]
-        [ValidateSet('name', 'dm', 'dc', 's', 't')]
-        [string]$SortBy = "name",
+        [ValidateSet('n', 'nd',       # Name Ascending, Name Descending
+                     'dm', 'dmd',       # Date Modified Ascending, Date Modified Descending
+                     'dc', 'dcd',       # Date Created Ascending, Date Created Descending
+                     's',              # Size Descending (Kept 's' as descending per common usage)
+                     't',              # Type (Folders first, then files by extension, then name)
+                     'la', 'lad'       # Last Access Ascending, Last Access Descending
+                     )]
+        [string]$SortBy = "dmd",
 
         [Parameter(Mandatory=$false)]
         [switch]$ShowAll
@@ -76,77 +82,146 @@ function Get-DirectoryContents {
     }
     # --- REVISED SORTING LOGIC (applied AFTER filtering) ---
     $itemsToDisplay = @()
-    if ($filteredItems) { # Only sort if there are items left after filtering
-        $sortParams = @{ Property = "Name"; Descending = $false } # Default sort parameters
-        $fso = $null # Initialize $fso outside the specific sort block
+    if ($filteredItems) {
+        $fso = $null
+        $sortDefinition = @()
+        $sortIsFullyDefined = $false # Flag for special cases that define the whole array
+        $primarySortCriterion = $null # Holds property name string or size hashtable
+        $sortDescending = $false      # Default direction for simple properties
 
-        # Determine sort parameters based on $SortBy
-        if ($SortBy -eq 's') {
-            try {
-                $fso = New-Object -ComObject Scripting.FileSystemObject
-                $sortParams.Property = @{
-                    Expression = {
-                        if ($_.PSIsContainer) {
-                            try {
-                                if (Test-Path -LiteralPath $_.FullName -PathType Container) {
-                                    # Use helper function if available, otherwise estimate or skip
-                                    if (Get-Command Get-FolderSizeBytes -ErrorAction SilentlyContinue) {
-                                        return Get-FolderSizeBytes -LiteralPath $_.FullName
-                                    } else {
-                                        Write-Warning "Get-FolderSizeBytes not found. Folder size sort might be inaccurate."
-                                        return -1 # Indicate error or unknown size
-                                    }
-                                } else {
-                                    Write-Warning "Folder disappeared before size calculation: '$($_.FullName)'"
-                                    return -1
-                                }
-                            } catch {
-                                Write-Warning "Could not calculate size for folder '$($_.FullName)': $($_.Exception.Message)"
-                                return -1
-                            }
-                        } else {
-                            return $_.Length
-                        }
-                    }
-                }
-                $sortParams.Descending = $true # Largest first for size
-            } catch {
-                Write-Error "Failed to create Scripting.FileSystemObject. Cannot sort by size. $($_.Exception.Message)"
-                $SortBy = 'name' # Fallback to name sort
-                $sortParams.Property = "Name"
-                $sortParams.Descending = $false
+        # Determine primary sort criterion based on $SortBy using a switch
+        switch ($SortBy) {
+            't' {
+                $sortDefinition = @(
+                    @{ Expression = { $_.PSIsContainer }; Descending = $true }, # Folders first
+                    @{ Expression = { if ($_.PSIsContainer) { 1 } else { $_.Extension } }; Ascending = $true }, # Group folders, sort files by ext
+                    @{ Expression = { $_.Name }; Ascending = $true }  # Then by name Ascending
+                )
+                $sortIsFullyDefined = $true
             }
-        } elseif ($SortBy -eq 'dm') {
-            $sortParams.Property = "LastWriteTime"
-            # $sortParams.Descending = $true # Uncomment for newest first
-        } elseif ($SortBy -eq 'dc') {
-            $sortParams.Property = "CreationTime"
-            # $sortParams.Descending = $true # Uncomment for newest first
-        } elseif ($SortBy -eq 't') {
-             # Group directories first, then sort by extension/name
+            'n' { # Ascending Name
+                $sortDefinition = @(
+                    @{ Expression = { $_.PSIsContainer }; Descending = $true }, # Folders first
+                    @{ Expression = { $_.Name }; Ascending = $true } # Name Ascending
+                )
+                $sortIsFullyDefined = $true
+            }
+            'nd' { # Descending Name
+                 $sortDefinition = @(
+                    @{ Expression = { $_.PSIsContainer }; Descending = $true }, # Folders first
+                    @{ Expression = { $_.Name }; Descending = $true } # Name Descending
+                )
+                $sortIsFullyDefined = $true
+            }
+            's' { # Size Descending
+                try {
+                    # Ensure Scripting.FileSystemObject COM object is available for accurate folder size
+                    $fso = New-Object -ComObject Scripting.FileSystemObject
+                    $primarySortCriterion = @{ # Calculated property for size
+                        Expression = {
+                            if ($_.PSIsContainer) {
+                                try {
+                                    # Check if path still exists before getting size
+                                    if (Test-Path -LiteralPath $_.FullName -PathType Container) {
+                                        # Check if helper function exists, otherwise report issue
+                                        if (Get-Command Get-FolderSizeBytes -ErrorAction SilentlyContinue) {
+                                            return Get-FolderSizeBytes -LiteralPath $_.FullName
+                                        } else {
+                                            Write-Warning "Helper function 'Get-FolderSizeBytes' not found. Folder size sort might be inaccurate or slow."
+                                            # Fallback: attempt basic recursive measure (can be slow, inaccurate with links/permissions)
+                                            # return (Get-ChildItem -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum -ErrorAction SilentlyContinue).Sum
+                                            return [long]-1 # Indicate unknown size reliably
+                                        }
+                                    } else {
+                                        Write-Warning "Folder disappeared before size calculation: '$($_.FullName)'"
+                                        return [long]-1 # Indicate error or unknown size
+                                    }
+                                } catch {
+                                    Write-Warning "Could not calculate size for folder '$($_.FullName)': $($_.Exception.Message)"
+                                    return [long]-1
+                                }
+                            } else {
+                                # It's a file, return its length
+                                return $_.Length
+                            }
+                        }
+                        Descending = $true # Size is Descending by default for 's'
+                    }
+                } catch {
+                    Write-Error "Failed to create Scripting.FileSystemObject required for size sort. Fallback to name sort. Error: $($_.Exception.Message)"
+                    # Fallback settings if COM object fails:
+                    $primarySortCriterion = "Name"
+                    $sortDescending = $false
+                }
+            }
+            'dm' { # Date Modified Ascending
+                $primarySortCriterion = "LastWriteTime"
+                $sortDescending = $false
+            }
+            'dmd' { # Date Modified Descending
+                $primarySortCriterion = "LastWriteTime"
+                $sortDescending = $true
+            }
+            'dc' { # Date Created Ascending
+                $primarySortCriterion = "CreationTime"
+                $sortDescending = $false
+            }
+            'dcd' { # Date Created Descending
+                $primarySortCriterion = "CreationTime"
+                $sortDescending = $true
+            }
+            'la' { # Last Access Time Ascending
+                 $primarySortCriterion = "LastAccessTime"
+                 $sortDescending = $false
+            }
+            'lad' { # Last Access Time Descending
+                 $primarySortCriterion = "LastAccessTime"
+                 $sortDescending = $true
+            }
+            Default { # Fallback case if needed (shouldn't happen with ValidateSet but safe)
+                 Write-Warning "Invalid SortBy value '$SortBy' detected, defaulting to 'dmd'."
+                 $primarySortCriterion = "Name"
+                 $sortDescending = $false
+            }
+        } # End Switch
 
-             $sortParams = @(
-                 @{ Expression = { -not $_.PSIsContainer }; Descending = $true }, # Files (false) before Folders (true) is default, use -not to reverse
-                 @{ Expression = { $_.PSIsContainer }; Ascending = $true }, # Folders first (true before false)
-                 @{ Expression = { if ($_.PSIsContainer) { 1 } else { $_.Extension } }; Ascending = $true }, # Sort folders together (using 1), then by extension
-                 @{ Expression = { $_.Name }; Ascending = $true } # Then by name
-             )
-             # Sort-Object handles multiple properties correctly
-             $itemsToDisplay = $filteredItems | Sort-Object $sortParams
-        } else { # 'name' or default
-             # Group directories first, then sort by name
-             $sortParams = @(
-                 @{ Expression = { $_.PSIsContainer }; Descending = $true }, # Folders first
-                 @{ Expression = { $_.Name }; Ascending = $true } # Then by name
-             )
-             $itemsToDisplay = $filteredItems | Sort-Object $sortParams
+        # Construct the final sort definition array if not fully handled by special cases ('t', 'n', 'nd')
+        if (-not $sortIsFullyDefined) {
+            # 1. Start with folder-first sort (folders always appear before files)
+            $sortDefinition = @( @{ Expression = { $_.PSIsContainer }; Descending = $true } )
+
+            # 2. Add the primary sort criterion determined in the switch
+            if ($null -ne $primarySortCriterion) { # Check if primary criterion was set
+                if ($primarySortCriterion -is [hashtable]) {
+                    # It's the size sort hashtable
+                    $sortDefinition += $primarySortCriterion
+                } elseif ($primarySortCriterion -is [string]) {
+                    # It's a property name string, create the sort hashtable with direction
+                    $sortDefinition += @{ Expression = $primarySortCriterion; Descending = $sortDescending }
+                }
+            } else {
+                 Write-Warning "Primary sort criterion could not be determined for SortBy '$SortBy'. Defaulting to Name sort."
+                 $sortDefinition += @{ Expression = "Name"; Ascending = $true } # Safe default
+            }
+
+
+            # 3. Add final tie-breaker by Name Ascending, unless primary sort was Name (handled by 'n'/'nd' cases)
+            #    Check if the primary criterion *resolved* to 'Name' string (covers fallback from 's' etc.)
+            $primaryWasName = ($primarySortCriterion -is [string] -and $primarySortCriterion -eq "Name")
+            if (-not $primaryWasName) {
+                 $sortDefinition += @{ Expression = "Name"; Ascending = $true }
+            }
         }
 
-        # Apply sorting if not handled by specific cases ('t' or 'name' above)
-        if ($SortBy -ne 't' -and $SortBy -ne 'name') {
-             $itemsToDisplay = $filteredItems | Sort-Object @{ Expression = { $_.PSIsContainer }; Descending = $true }, $sortParams
+        # Apply the final sorting definition
+        try {
+             # Write-Verbose "Applying sort definition: $($sortDefinition | ConvertTo-Json -Depth 3)" # Use JSON for complex structures
+             $itemsToDisplay = $filteredItems | Sort-Object -Property $sortDefinition
+        } catch {
+             Write-Error "Failed to apply sort for SortBy '$SortBy'. Error: $($_.Exception.Message)"
+             Write-Warning "Sorting failed. Returning items filtered but unsorted."
+             $itemsToDisplay = $filteredItems # Return filtered items as fallback
         }
-
 
         # Clean up COM object if it was created
         if ($null -ne $fso) {
@@ -156,10 +231,11 @@ function Get-DirectoryContents {
                 Write-Warning "Error releasing COM object: $($_.Exception.Message)"
             }
             Remove-Variable fso -ErrorAction SilentlyContinue
+            # Trigger garbage collection for COM object cleanup
             [System.GC]::Collect()
             [System.GC]::WaitForPendingFinalizers()
         }
-    }
+    } # End if($filteredItems)
 
     # Return results as an object
     return [PSCustomObject]@{

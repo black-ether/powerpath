@@ -394,13 +394,13 @@ $DefaultColors = @{
     folderS = "$b[33m" # Yellow
     file    = "$b[37m" # White (Default/Gray)
     group   = "$b[1;96m"
-    AddTrailingSlashToFolders = $true
+    slash = $true
 }
 
 
 # --- Load or Initialize Color Settings ---
 $ColorSettings = Load-DSAColorSettings -DefaultSettings $DefaultColors
-$AddTrailingSlash = $ColorSettings.AddTrailingSlashToFolders
+$AddTrailingSlash = $ColorSettings.slash
 
 # --- Handle Parameter Sets ---
 if ($PSCmdlet.ParameterSetName -eq 'Reset') {
@@ -593,7 +593,7 @@ function Invoke-TreeRecursion {
                     ShowSizeParam = $ShowSizeParam; IndexCounterRef = $IndexCounterRef
                     DisplayedFoldersRef = $DisplayedFoldersRef; DisplayedFilesRef = $DisplayedFilesRef
                     SortPropertyParam = $SortPropertyParam; ShowFolderFileCountParam = $ShowFolderFileCountParam
-                    ShowMetaDataParameter = $ShowMetaDataParameter; AddTrailingSlashToFolders = $AddTrailingSlashToFolders
+                    ShowMetaDataParameter = $ShowMetaDataParameter; slah = $AddTrailingSlashToFolders
                     # GroupBy parameter is intentionally omitted
                 }
                 Invoke-TreeRecursion @childParams
@@ -779,14 +779,13 @@ if ($AddTrailingSlash) {
 }
 Write-Host ""
 Write-Host "$($ColorSettings['group'])$rootFolderName$($AnsiReset)"
-# Write-Host "$($ColorSettings['line'])│   "
+# Write-Host "$($ColorSettings['line'])│   " Add this line if you want more space between the root and the first item
 
 Write-Verbose "Starting tree display. MaxDepth = $MaxDepth. Processing $($topLevelContent.Count) top-level groups or items in \$topLevelContent."
 # $topLevelContent now contains either sorted groups or sorted items
 for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
     $contentItem = $topLevelContent[$i] # GroupInfo or FileSystemInfo
     # --- Add Verbose line for debugging ---
-    # Note: Corrected syntax ${i} and added check for $null before calling GetType()
     if ($null -ne $contentItem) {
         Write-Verbose "Main Loop Iteration ${i}: contentItem Type = $($contentItem.GetType().Name), Name = '$($contentItem.Name)'"
     } else {
@@ -796,7 +795,6 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
     $isLastContentItem = ($i -eq $topLevelContent.Count - 1)
 
     # Check if we are processing Groups or Items (only applies at top level now)
-    # Added check '-and $contentItem -is [Microsoft.PowerShell.Commands.GroupInfo]' for robustness
     if ($PSBoundParameters.ContainsKey('GroupBy') -and $contentItem -is [Microsoft.PowerShell.Commands.GroupInfo]) {
         # --- BRANCH 1: Processing a Group (Top Level) ---
         $group = $contentItem
@@ -864,7 +862,7 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
                             ShowSizeParam = $ShowSize.IsPresent; IndexCounterRef = $indexRef
                             DisplayedFoldersRef = $displayedFoldersRef; DisplayedFilesRef = $displayedFilesRef
                             SortPropertyParam = $SortProperty; ShowFolderFileCountParam = $ShowFolderFileCount.IsPresent
-                            ShowMetaDataParameter = $ShowMetaData.IsPresent; AddTrailingSlashToFolders = $AddTrailingSlash
+                            ShowMetaDataParameter = $ShowMetaData.IsPresent; slah = $AddTrailingSlash
                             # GroupBy intentionally omitted
                         }
                         Invoke-TreeRecursion @recursionParams
@@ -925,7 +923,7 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
                         ShowSizeParam = $ShowSize.IsPresent; IndexCounterRef = $indexRef
                         DisplayedFoldersRef = $displayedFoldersRef; DisplayedFilesRef = $displayedFilesRef
                         SortPropertyParam = $SortProperty; ShowFolderFileCountParam = $ShowFolderFileCount.IsPresent
-                        ShowMetaDataParameter = $ShowMetaData.IsPresent; AddTrailingSlashToFolders = $AddTrailingSlash
+                        ShowMetaDataParameter = $ShowMetaData.IsPresent; slash = $AddTrailingSlash
                         # GroupBy intentionally omitted
                     }
                     Invoke-TreeRecursion @recursionParams

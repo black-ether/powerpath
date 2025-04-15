@@ -7,9 +7,15 @@ param(
     [int]$DisplayDirectories = -1,
     [Alias("a")]
     [switch]$ShowAll,
-    [Parameter(HelpMessage = "Sort items by: name, dm (date modified), dc (date created), s (size), t (file type).")]
-    [ValidateSet('name', 'dm', 'dc', 's', 't')]
-    [string]$Sort = "name",
+    [Parameter(HelpMessage = "Sort items by: n(name), dm (date modified), dc (date created), s (size), t (file type).")]
+    [ValidateSet('n', 'nd',       # Name Ascending, Name Descending
+                 'dm', 'dmd',       # Date Modified Ascending, Date Modified Descending
+                 'dc', 'dcd',       # Date Created Ascending, Date Created Descending
+                 's',              # Size Descending (Kept 's' as descending per common usage)
+                 't',              # Type (Folders first, then files by extension, then name)
+                 'la', 'lad'       # Last Access Ascending, Last Access Descending
+                )]
+    [string]$Sort = "dmd",
     [Alias('help')]
     [switch]$h 
 )
@@ -29,7 +35,6 @@ if ($null -eq $global:PowerPathLastListedPaths) {
 if (-not $global:PSBoundParameters.ContainsKey('LastListSource')) {
     $global:LastListSource = $null # Or 'none', ''
 }
-
 
 function Show-AsdHelp {
     # ANSI Escape Codes & Styles
@@ -62,7 +67,14 @@ $b[${h1}FLAGS:$e
     $b[${cmd}-a$e                     Show all (including hidden)
     $b[${cmd}-df <0|1>$e              Toggle file display (0 = hide, 1 = show)
     $b[${cmd}-dd <0|1>$e              Toggle directory display (0 = hide, 1 = show)
-    $b[${cmd}-sort <mode>$e           Sort output: dm | dc | t | s | name
+    $b[${cmd}-sort <mode>$e           Sort output. Key: 
+
+                            - s: Size
+                            - t : File Extension      
+                            - n, nd: Name Ascending, Descending
+                            - la, lad: Last Access Ascending, Descending
+                            - dc, dcd: Date Created Ascending, Descending
+                            - dm, dmd: Date Modified Ascending, Descending (Default)
 
 $b[${h1}CONFIG:$e
     Edit $b[${cmd}~/.config/asd_settings.json$e to customize:
@@ -82,7 +94,6 @@ if ($h) {
     Show-AsdHelp
     exit
 }
-
 
 # Load or initialize config
 $defaultConfig = [PSCustomObject]@{
