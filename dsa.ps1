@@ -59,6 +59,10 @@ param(
     [Alias('x')]
     [string[]]$ExcludeFolder = @(),
 
+    [Parameter()]
+    [Alias('reg', 'xr')]
+    [string[]]$ExcludeFolderRegex, 
+
     [Parameter(ParameterSetName = 'Default')]
     [Alias('sp')]
     [object[]]$SortProperty = @('Name'),
@@ -678,23 +682,69 @@ function Invoke-TreeRecursion {
         [bool]$slash
     )
 
-    $excludedDirs = $ExcludeFolder
+    # $excludedDirs = $ExcludeFolder
     $localAnsiReset = "$([char]0x1b)[0m"
 
     $gciParams = @{ LiteralPath = $currentPath; ErrorAction = 'SilentlyContinue' }
     if ($showHidden) { $gciParams.Force = $true }
 
-    # Get items, filter nulls just in case
+        # Get items, filter nulls just in case
+        # Get items, filter nulls just in case
     $filteredItems = @(Get-ChildItem @gciParams | Where-Object {
-        # --- Original filtering logic ---
-        $item = $_; $include = (-not $showDirectoryOnly -or $item.PSIsContainer); $excludeDir = $false
-        if ($item.PSIsContainer -and ($excludedDirs | Where-Object { $item.Name -like $_ })) { $excludeDir = $true }
-        $excludeByFilter = $false
-        if (($ExcludeExtensions.Count -gt 0) -and (-not $item.PSIsContainer)) {
-            $extension = if ($item.Extension) { $item.Extension -replace '^\.' } else { '' }
-            if ($ExcludeExtensions -icontains $extension) { $excludeByFilter = $true }
+        # --- Start REPLACEMENT Where-Object Block for Invoke-TreeRecursion ---
+        $item = $_
+        
+        # Base inclusion check using function's parameters
+        $include = (-not $showDirectoryOnly -or $item.PSIsContainer) 
+        
+        $excludeDir = $false
+        $excludeFileExt = $false 
+
+        # --- Folder Exclusion ---
+        if ($item.PSIsContainer) {
+            # 1. Check -like patterns (-x / $ExcludeFolder)
+            # Accessing $ExcludeFolder directly (assuming it's available from script scope or passed appropriately)
+            if ($PSBoundParameters.ContainsKey('ExcludeFolder') -and $ExcludeFolder) { 
+                foreach ($likePattern in $ExcludeFolder) {
+                    if ($item.Name -like $likePattern) {
+                        Write-Verbose "Excluding directory '$($item.Name)' during recursion due to -like match on '$likePattern' (-x)"
+                        $excludeDir = $true
+                        break 
+                    }
+                }
+            }
+
+            # 2. Check -match patterns (-reg / $ExcludeFolderRegex) only if not already excluded by -like
+            # Accessing $ExcludeFolderRegex directly (assuming it's available from script scope)
+            if (-not $excludeDir -and $PSBoundParameters.ContainsKey('ExcludeFolderRegex') -and $ExcludeFolderRegex) { 
+                foreach ($regexPattern in $ExcludeFolderRegex) {
+                    try {
+                        if ($item.Name -match $regexPattern) {
+                            Write-Verbose "Excluding directory '$($item.Name)' during recursion due to -match on '$regexPattern' (-reg)"
+                            $excludeDir = $true
+                            break 
+                        }
+                    } catch {
+                        Write-Warning "Invalid regex pattern '$regexPattern' provided via -reg/-xreg during recursion. Error: $($_.Exception.Message)"
+                    }
+                }
+            }
         }
-        return ($include -and (-not $excludeDir) -and (-not $excludeByFilter))
+
+        # --- File Extension Exclusion ---
+        # Using the function's parameter: $ExcludeExtensions
+        if (($ExcludeExtensions.Count -gt 0) -and (-not $item.PSIsContainer)) {
+            # Using function's logic for extension checking
+            $extension = if ($item.Extension) { $item.Extension -replace '^\.' } else { '' } 
+            if ($ExcludeExtensions -icontains $extension) { # Using -icontains as per original
+                Write-Verbose "Excluding file '$($item.Name)' during recursion due to extension match (-e)"
+                $excludeFileExt = $true
+            }
+        }
+
+        # --- Final Decision ---
+        return ($include -and (-not $excludeDir) -and (-not $excludeFileExt))
+        # --- End REPLACEMENT Where-Object Block ---
     })
     $filteredItems = $filteredItems | Where-Object { $null -ne $_ }
 
@@ -865,23 +915,67 @@ $Script:IndexConflictWarnings = [System.Collections.Generic.List[string]]::new()
 # 7. Get Top-Level Items and Prepare $topLevelContent
 $gciParams = @{ LiteralPath = $BasePath; ErrorAction = 'SilentlyContinue' }
 if ($All.IsPresent) { $gciParams.Force = $true }
-$excludedDirs = $ExcludeFolder
+# $excludedDirs = $ExcludeFolder
 
 Write-Verbose "Getting top-level items from $BasePath"
 $filteredTopLevelItems = @(Get-ChildItem @gciParams | Where-Object {
-    # --- Original filtering logic ---
-    $item = $_; $include = (-not $DirectoryOnly.IsPresent -or $item.PSIsContainer); $excludeDir = $false
-    if ($item.PSIsContainer -and ($excludedDirs | Where-Object { $item.Name -like $_ })) { $excludeDir = $true }
-    $excludeByFilter = $false
-    if (($ExcludeExtensionsList.Count -gt 0) -and (-not $item.PSIsContainer)) {
-        $itemExtension = if ($item.Extension) { $item.Extension.ToLowerInvariant().TrimStart('.') } else { '' }
-        if ($ExcludeExtensionsList -contains $itemExtension) { $excludeByFilter = $true }
+    # --- Start REPLACEMENT Where-Object Block for Top-Level ---
+    $item = $_
+
+    # Base inclusion check using main script's parameters/flags
+    $include = (-not $DirectoryOnly.IsPresent -or $item.PSIsContainer) 
+
+    $excludeDir = $false
+    $excludeFileExt = $false
+
+    # --- Folder Exclusion ---
+    if ($item.PSIsContainer) {
+        # 1. Check -like patterns (-x / $ExcludeFolder)
+        if ($PSBoundParameters.ContainsKey('ExcludeFolder') -and $ExcludeFolder) { 
+            foreach ($likePattern in $ExcludeFolder) {
+                if ($item.Name -like $likePattern) {
+                    Write-Verbose "Excluding top-level directory '$($item.Name)' due to -like match on '$likePattern' (-x)"
+                    $excludeDir = $true
+                    break 
+                }
+            }
+        }
+
+        # 2. Check -match patterns (-reg / $ExcludeFolderRegex) only if not already excluded by -like
+        if (-not $excludeDir -and $PSBoundParameters.ContainsKey('ExcludeFolderRegex') -and $ExcludeFolderRegex) {
+             foreach ($regexPattern in $ExcludeFolderRegex) {
+                 try {
+                     if ($item.Name -match $regexPattern) {
+                         Write-Verbose "Excluding top-level directory '$($item.Name)' due to -match on '$regexPattern' (-reg)"
+                         $excludeDir = $true
+                         break 
+                     }
+                 } catch {
+                     Write-Warning "Invalid top-level regex pattern '$regexPattern' provided via -reg/-xreg. Error: $($_.Exception.Message)"
+                 }
+             }
+        }
     }
-    return ($include -and (-not $excludeDir) -and (-not $excludeByFilter))
+
+    # --- File Extension Exclusion ---
+    # Using the main script's variable: $ExcludeExtensionsList
+    if (($ExcludeExtensionsList.Count -gt 0) -and (-not $item.PSIsContainer)) {
+        # Using main script's logic for extension checking
+        $itemExtension = if ($item.Extension) { $item.Extension.ToLowerInvariant().TrimStart('.') } else { '' } 
+        if ($ExcludeExtensionsList -contains $itemExtension) { # Using -contains as per original
+             Write-Verbose "Excluding top-level file '$($item.Name)' due to extension match (-e)"
+             $excludeFileExt = $true
+        }
+    }
+
+    # --- Final Decision ---
+    return ($include -and (-not $excludeDir) -and (-not $excludeFileExt))
+    # --- End REPLACEMENT Where-Object Block ---
 })
 # Defensive filter for nulls
-$filteredTopLevelItems = $filteredTopLevelItems | Where-Object { $null -ne $_ }
+$filteredTopLevelItems = $filteredTopLevelItems | Where-Object { $null -ne $_ } # Keep this null filter
 Write-Verbose "Found $($filteredTopLevelItems.Count) top-level items after filtering."
+
 
 # --- Determine final content for the loop ---
 $topLevelContent = @() # Initialize CLEARLY here
@@ -990,7 +1084,7 @@ if ($Json.IsPresent) {
         ExcludeExtensions = $ExcludeExtensionsList
         SortPropertyParam = ConvertTo-SortArgument -InputSortProperty $SortProperty
     }
-    Write-Host ($buildTreeParams | Out-String) -ForegroundColor Yellow
+    # Write-Host ($buildTreeParams | Out-String) -ForegroundColor Yellow
 
 
     # 2. Call Build-TreeData
@@ -1001,7 +1095,7 @@ if ($Json.IsPresent) {
     $jsonDepth = if ($MaxDepth -gt 0) { $MaxDepth + 10 } else { 100 }
     Write-Verbose "Converting data structure to JSON with depth $jsonDepth"
     $jsonOutput = $treeDataObject | ConvertTo-Json -Depth $jsonDepth
-    Write-Host $jsonOutput # Write the JSON here for debug BEFORE the final output
+    Write-Verbose $jsonOutput # Write the JSON here for debug BEFORE the final output
 
     # 4. Output the JSON string and exit
     $jsonOutput
