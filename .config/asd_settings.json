@@ -1,7 +1,9 @@
 {
   "display": {
-    "files": 1,
+    "files": 0,
     "directories": 1,
+    "layoutMode": "fixed",
+    "fixedColumns": 4,
     "showBorder": true,
     "showpath": true,
     "showsize": true,

@@ -26,6 +26,10 @@ param(
     [switch]$Index,
 
     [Parameter(ParameterSetName = 'Default')]
+    [Alias('j')]
+    [switch]$Json,
+
+    [Parameter(ParameterSetName = 'Default')]
     [Alias('n')] # Using -n for info (Path + Summary)
     [switch]$ShowPathInfo,
 
@@ -91,7 +95,7 @@ function Get-DSAColorConfigPath {
     # Return the full path to the config file
     return Join-Path $configDirBase 'dsa_settings.psd1'
 }
-function Load-DSAColorSettings {
+function Import-DSAColorSettings {
     param([hashtable]$DefaultSettings)
     $configPath = Get-DSAColorConfigPath; if (-not $configPath) { return $DefaultSettings.Clone() }
     if (Test-Path $configPath) {
@@ -416,7 +420,107 @@ function ConvertTo-SortArgument {
     Write-Verbose "ConvertTo-SortArgument parsed keys to: $($sortArgs | ConvertTo-Json -Depth 1 -Compress)"
     return $sortArgs.ToArray()
 }
+function Build-TreeData {
+    param(
+        [string]$currentPath,
+        [int]$currentDepth,
+        [int]$maxDepth, # Assuming 0 means infinite depth based on main script usage
+        [bool]$showHidden = $false,
+        [bool]$showDirectoryOnly = $false,
+        [string[]]$ExcludeExtensions = @(),
+        [object]$SortPropertyParam # Should contain args suitable for Sort-Object
+    )
 
+    # Ensure we ALWAYS return an array, even if errors occur
+    $treeData = @()
+    try {
+        $gciParams = @{ LiteralPath = $currentPath; ErrorAction = 'SilentlyContinue' } # Keep SilentlyContinue for GCI itself
+        if ($showHidden) { $gciParams.Force = $true }
+
+        Write-Verbose "Build-TreeData: Processing '$currentPath' at depth $currentDepth (MaxDepth: $maxDepth)"
+
+        # Get, filter, and sort items - wrap this part in case of errors
+        $sortedItems = @()
+        try {
+            $items = Get-ChildItem @gciParams
+            $filteredItems = $items | Where-Object {
+                $item = $_
+                # Apply filtering logic consistent with your main script
+                $include = (-not $showDirectoryOnly -or $item.PSIsContainer)
+                $excludeByFilter = $false
+                if (($ExcludeExtensions.Count -gt 0) -and (-not $item.PSIsContainer)) {
+                    $itemExtension = if ($item.Extension) { $item.Extension.ToLowerInvariant().TrimStart('.') } else { '' }
+                    if ($ExcludeExtensions -contains $itemExtension) { $excludeByFilter = $true }
+                }
+                return ($include -and (-not $excludeByFilter))
+            }
+            # Ensure no nulls crept in (though GCI shouldn't produce them)
+            $filteredItems = $filteredItems | Where-Object { $null -ne $_ }
+
+            if ($filteredItems.Count -gt 0) {
+                Write-Verbose "Build-TreeData: Found $($filteredItems.Count) items before sorting in '$currentPath'."
+                # Use the SortPropertyParam - make sure it's valid for Sort-Object
+                $sortedItems = $filteredItems | Sort-Object -Property $SortPropertyParam
+                Write-Verbose "Build-TreeData: Sorted $($sortedItems.Count) items in '$currentPath'."
+            } else {
+                 Write-Verbose "Build-TreeData: No items found or all items filtered in '$currentPath'."
+            }
+        } catch {
+            Write-Warning "Build-TreeData: Error during Get/Filter/Sort in '$currentPath': $($_.Exception.Message)"
+            # Allow execution to continue, $sortedItems will be empty.
+        }
+
+
+        foreach ($item in $sortedItems) {
+            $itemData = [PSCustomObject]@{
+                Name        = $item.Name
+                FullName    = $item.FullName
+                IsDirectory = $item.PSIsContainer
+                # You could add more properties here if needed for JSON
+                # Length      = if(-not $item.PSIsContainer) { $item.Length } else { $null }
+                # LastWriteTime = $item.LastWriteTime
+            }
+
+            if ($item.PSIsContainer) {
+                # --- REVISED DEPTH CHECK ---
+                # Treat maxDepth 0 as infinite, otherwise check depth level (using -lt for levels down)
+                if ($maxDepth -eq 0 -or ($currentDepth + 1) -lt $maxDepth) {
+                    Write-Verbose "Build-TreeData: Recursing into '$($item.FullName)' (CurrentDepth: $currentDepth, NextDepth: $($currentDepth + 1))"
+                    $recursiveParams = @{
+                        currentPath       = $item.FullName
+                        currentDepth      = $currentDepth + 1
+                        maxDepth          = $maxDepth # Pass original maxDepth down
+                        showHidden        = $showHidden
+                        showDirectoryOnly = $showDirectoryOnly
+                        ExcludeExtensions = $ExcludeExtensions
+                        SortPropertyParam = $SortPropertyParam
+                    }
+                    # Recursively call and assign the result to Children
+                    $childData = Build-TreeData @recursiveParams
+                    # Only add Children property if the recursive call returned something
+                    if ($null -ne $childData -and $childData.Count -gt 0){
+                        $itemData | Add-Member -MemberType NoteProperty -Name Children -Value $childData -Force
+                        Write-Verbose "Build-TreeData: Added $($childData.Count) children to '$($itemData.Name)'"     
+                    }
+                } else {
+                    Write-Verbose "Build-TreeData: Recursive call for '$($itemData.Name)' returned no children."
+                }
+            } elseif ($null -eq $itemData.PSObject.Properties['Length']) {
+                 # Add Length for files if not already added above
+                 $itemData | Add-Member -MemberType NoteProperty -Name Length -Value $item.Length
+            }
+
+            $treeData += $itemData # Add the object for the current item
+        }
+    } catch {
+        # Catch unexpected errors in the main try block
+        Write-Error "Build-TreeData: Unexpected error processing '$currentPath': $($_.Exception.Message)"
+    } finally {
+        # This block ALWAYS executes
+        Write-Verbose "Build-TreeData: Finished processing '$currentPath'. Returning $($treeData.Count) node(s)."
+    }
+    return $treeData
+}
 # --- Handle Help Parameter ---
 if ($PSCmdlet.ParameterSetName -eq 'Help') {
     Show-Help
@@ -442,7 +546,7 @@ $DefaultColors = @{
 
 
 # --- Load or Initialize Color Settings ---
-$ColorSettings = Load-DSAColorSettings -DefaultSettings $DefaultColors
+$ColorSettings = Import-DSAColorSettings -DefaultSettings $DefaultColors
 try {
     # Attempt conversion - this handles strings like "true", "false" (case-insensitive) and numbers 0, 1
     $slash = [System.Convert]::ToBoolean($ColorSettings.slash)
@@ -634,15 +738,26 @@ function Invoke-TreeRecursion {
         $prefix = if ($isLastItem) { "└── " } else { "├── " }
         $coloredPrefix = "$($LocalColorSettings['line'])$prefix$localAnsiReset"
 
-        # --- Index Logic ---
+        # --- Index Logic in Invoke-TreeRecursion ---
         $indexPart = ""; if ($null -ne $IndexCounterRef) {
             $currentIndex = $IndexCounterRef.Value
             $indexDisplay = "$($LocalColorSettings['indexB'])[$($LocalColorSettings['indexN'])$currentIndex$localAnsiReset$($LocalColorSettings['indexB'])]$localAnsiReset "
             $existingVar = Get-Variable -Name $currentIndex -Scope Global -ErrorAction SilentlyContinue
             if ($null -ne $existingVar) {
-                if ($existingVar.Description -eq $Script:DSAVariableMarker) { Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker; $indexPart = $indexDisplay }
-                else { $warningMessage = "..."; $Script:IndexConflictWarnings.Add($warningMessage); $indexPart = $indexDisplay }
-            } else { Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker; $indexPart = $indexDisplay }
+                if ($existingVar.Description -eq $Script:DSAVariableMarker) {
+                    Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker; $indexPart = $indexDisplay
+                } else {
+                    $warningMessage = "..."; $Script:IndexConflictWarnings.Add($warningMessage); $indexPart = $indexDisplay
+                }
+            } else {
+                Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker; $indexPart = $indexDisplay
+            }
+            # Add to the *script-scoped* array
+            $Script:dsaIndexedPaths += [PSCustomObject]@{
+                Index = $currentIndex
+                Path = $item.FullName
+                Source = 'dsa'
+            }
             $IndexCounterRef.Value++
         }
 
@@ -728,6 +843,7 @@ else { Write-Warning "Invalid -Level '$Level'. Using 0."; $MaxDepth = 0 }
 
 # 3. Init Index
 $Script:dsa_index_counter = 1; $indexRef = $null
+$Script:dsaIndexedPaths = @() # Initialize an empty array with script scope
 if ($Index.IsPresent) { $indexRef = [ref]$Script:dsa_index_counter }
 
 # 4. Prep Exclude List
@@ -744,11 +860,7 @@ $displayedFilesRef = [ref]$Script:displayedFiles
 $Script:IndexConflictWarnings = [System.Collections.Generic.List[string]]::new()
 
 
-# 6. Print Root Path
-if ($ShowPathInfo.IsPresent) {
-     Write-Host ""
-     Write-Host " $($ColorSettings['meta'])$BasePath$($AnsiReset)"
-}
+
 
 # 7. Get Top-Level Items and Prepare $topLevelContent
 $gciParams = @{ LiteralPath = $BasePath; ErrorAction = 'SilentlyContinue' }
@@ -862,6 +974,49 @@ if ($filteredTopLevelItems.Count -gt 0) {
     Write-Verbose "Main Script - No top level items found after filtering. \$topLevelContent is empty."
 }
 
+# --- BRANCH: JSON Output or Formatted Tree Output ---
+if ($Json.IsPresent) {
+
+    # --- JSON Output Path ---
+    Write-Verbose "JSON output requested. Building tree data structure..."
+
+    # 1. Prepare parameters for Build-TreeData
+    $buildTreeParams = @{
+        currentPath       = $BasePath
+        currentDepth      = 0
+        maxDepth          = $MaxDepth
+        showHidden        = $All.IsPresent
+        showDirectoryOnly = $DirectoryOnly.IsPresent
+        ExcludeExtensions = $ExcludeExtensionsList
+        SortPropertyParam = ConvertTo-SortArgument -InputSortProperty $SortProperty
+    }
+    Write-Host ($buildTreeParams | Out-String) -ForegroundColor Yellow
+
+
+    # 2. Call Build-TreeData
+    $treeDataObject = Build-TreeData @buildTreeParams
+   
+
+    # 3. Convert to JSON
+    $jsonDepth = if ($MaxDepth -gt 0) { $MaxDepth + 10 } else { 100 }
+    Write-Verbose "Converting data structure to JSON with depth $jsonDepth"
+    $jsonOutput = $treeDataObject | ConvertTo-Json -Depth $jsonDepth
+    Write-Host $jsonOutput # Write the JSON here for debug BEFORE the final output
+
+    # 4. Output the JSON string and exit
+    $jsonOutput
+    exit 0
+
+} else {
+    # --- Formatted Tree Output Path (Existing Logic) ---
+    Write-Verbose "Formatted tree output requested. Proceeding with standard display logic."
+
+# 6. Print Root Path
+if ($ShowPathInfo.IsPresent) {
+    Write-Host ""
+    Write-Host " $($ColorSettings['meta'])$BasePath$($AnsiReset)"
+}
+
 # 8. Process Top-Level Items and Start Recursion (Tree View)
 $rootFolderName = Split-Path -Path $BasePath -Leaf
 if ($slash) {
@@ -925,9 +1080,30 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
 
                 Write-Verbose "    Prefixes: IndentPrefix='$itemIndentPrefix', ItemPrefix='$itemPrefix'" # Debug Prefixes
 
+                            # --- Index Logic (for Top-Level Items) ---
+                $indexPart = ""; if ($null -ne $indexRef) {
+                    $currentIndex = $indexRef.Value
+                    $indexDisplay = "$($ColorSettings['indexB'])[$($ColorSettings['indexN'])$currentIndex$AnsiReset$($ColorSettings['indexB'])]$AnsiReset "
+                    $existingVar = Get-Variable -Name $currentIndex -Scope Global -ErrorAction SilentlyContinue
+                    if ($null -ne $existingVar) {
+                        if ($existingVar.Description -eq $Script:DSAVariableMarker) {
+                            Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker; $indexPart = $indexDisplay
+                        } else {
+                            $warningMessage = "..."; $Script:IndexConflictWarnings.Add($warningMessage); $indexPart = $indexDisplay
+                        }
+                    } else {
+                        Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker; $indexPart = $indexDisplay
+                    }
 
-                # --- Index Logic ---
-                $indexPart = ""; if ($null -ne $indexRef) { $currentIndex = $indexRef.Value; $indexDisplay = "$($ColorSettings['indexB'])[$($ColorSettings['indexN'])$currentIndex$AnsiReset$($ColorSettings['indexB'])]$AnsiReset "; $existingVar = Get-Variable -Name $currentIndex -Scope Global -ErrorAction SilentlyContinue; if ($null -ne $existingVar) { if ($existingVar.Description -eq $Script:DSAVariableMarker) { Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker; $indexPart = $indexDisplay } else { $warningMessage = "Index [$currentIndex] conflict..."; $Script:IndexConflictWarnings.Add($warningMessage); $indexPart = $indexDisplay } } else { Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker; $indexPart = $indexDisplay }; $indexRef.Value++ }
+                    # Add to $dsaIndexedPaths for top-level items
+                    $dsaIndexedPaths += [PSCustomObject]@{
+                        Index = $currentIndex
+                        Path = $item.FullName
+                        Source = 'dsa'
+                    }
+
+                    $indexRef.Value++
+                }
 
                 # --- Display item ---
                 if ($item.PSIsContainer) {
@@ -988,7 +1164,30 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
             $coloredPrefix = "$($ColorSettings['line'])$prefix$AnsiReset"
 
             # --- Index Logic ---
-            $indexPart = ""; if ($null -ne $indexRef) { $currentIndex = $indexRef.Value; $indexDisplay = "$($ColorSettings['indexB'])[$($ColorSettings['indexN'])$currentIndex$AnsiReset$($ColorSettings['indexB'])]$AnsiReset "; $existingVar = Get-Variable -Name $currentIndex -Scope Global -ErrorAction SilentlyContinue; if ($null -ne $existingVar) { if ($existingVar.Description -eq $Script:DSAVariableMarker) { Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker; $indexPart = $indexDisplay } else { $warningMessage = "Index [$currentIndex] conflict..."; $Script:IndexConflictWarnings.Add($warningMessage); $indexPart = $indexDisplay } } else { Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker; $indexPart = $indexDisplay }; $indexRef.Value++ }
+            if ($shouldDisplayItem) {
+                # --- Index Logic (for Top-Level Items) ---
+                $indexPart = ""; if ($null -ne $indexRef) {
+                    $currentIndex = $indexRef.Value
+                    $indexDisplay = "$($ColorSettings['indexB'])[$($ColorSettings['indexN'])$currentIndex$AnsiReset$($ColorSettings['indexB'])]$AnsiReset "
+                    $existingVar = Get-Variable -Name $currentIndex -Scope Global -ErrorAction SilentlyContinue
+                    if ($null -ne $existingVar) {
+                        if ($existingVar.Description -eq $Script:DSAVariableMarker) {
+                            Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker; $indexPart = $indexDisplay
+                        } else {
+                            $warningMessage = "..."; $Script:IndexConflictWarnings.Add($warningMessage); $indexPart = $indexDisplay
+                        }
+                    } else {
+                        Set-Variable -Name $currentIndex -Value $item.FullName -Scope Global -Force -Description $Script:DSAVariableMarker; $indexPart = $indexDisplay
+                    }
+                    # Add to $dsaIndexedPaths for top-level items
+                    $dsaIndexedPaths += [PSCustomObject]@{
+                        Index = $currentIndex
+                        Path = $item.FullName
+                        Source = 'dsa'
+                    }
+                    $indexRef.Value++
+                }
+            }
 
             # --- Original Display Logic ---
             if ($item.PSIsContainer) {
@@ -1081,3 +1280,8 @@ if ($Script:IndexConflictWarnings.Count -gt 0) {
         Write-Warning $warning
     }
 }
+if ($Index.IsPresent) {
+    $global:LastListedPaths = $dsaIndexedPaths
+    $global:LastListSource = 'dsa'
+}
+} # End of if ($Json.IsPresent) / else block
