@@ -698,7 +698,7 @@ function Invoke-TreeRecursion {
         $include = (-not $showDirectoryOnly -or $item.PSIsContainer) 
         
         $excludeDir = $false
-        $excludeFileExt = $false 
+        $excludeFile = $false 
 
         # --- Folder Exclusion ---
         if ($item.PSIsContainer) {
@@ -731,19 +731,21 @@ function Invoke-TreeRecursion {
             }
         }
 
-        # --- File Extension Exclusion ---
-        # Using the function's parameter: $ExcludeExtensions
-        if (($ExcludeExtensions.Count -gt 0) -and (-not $item.PSIsContainer)) {
-            # Using function's logic for extension checking
-            $extension = if ($item.Extension) { $item.Extension -replace '^\.' } else { '' } 
-            if ($ExcludeExtensions -icontains $extension) { # Using -icontains as per original
-                Write-Verbose "Excluding file '$($item.Name)' during recursion due to extension match (-e)"
-                $excludeFileExt = $true
+        # --- File Exclusion ---
+        if ($ExcludeExtensions.Count -gt 0 -and (-not $item.PSIsContainer)) {
+            $fileNameLower = $item.Name.ToLowerInvariant() # Match case-insensitively
+            
+            foreach ($pattern in $ExcludeExtensions) {
+                if ($fileNameLower -like $pattern) {
+                    Write-Verbose "Excluding file '$($item.Name)' during recursion due to pattern match '$pattern' (-e)"
+                    $excludeFile = $true
+                    break # File matched a pattern, no need to check others
+                }
             }
         }
 
         # --- Final Decision ---
-        return ($include -and (-not $excludeDir) -and (-not $excludeFileExt))
+        return ($include -and (-not $excludeDir) -and (-not $excludeFile))
         # --- End REPLACEMENT Where-Object Block ---
     })
     $filteredItems = $filteredItems | Where-Object { $null -ne $_ }
@@ -910,8 +912,6 @@ $displayedFilesRef = [ref]$Script:displayedFiles
 $Script:IndexConflictWarnings = [System.Collections.Generic.List[string]]::new()
 
 
-
-
 # 7. Get Top-Level Items and Prepare $topLevelContent
 $gciParams = @{ LiteralPath = $BasePath; ErrorAction = 'SilentlyContinue' }
 if ($All.IsPresent) { $gciParams.Force = $true }
@@ -926,7 +926,7 @@ $filteredTopLevelItems = @(Get-ChildItem @gciParams | Where-Object {
     $include = (-not $DirectoryOnly.IsPresent -or $item.PSIsContainer) 
 
     $excludeDir = $false
-    $excludeFileExt = $false
+    $excludeFile = $false
 
     # --- Folder Exclusion ---
     if ($item.PSIsContainer) {
@@ -957,19 +957,23 @@ $filteredTopLevelItems = @(Get-ChildItem @gciParams | Where-Object {
         }
     }
 
-    # --- File Extension Exclusion ---
+    # --- File Exclusion ---
     # Using the main script's variable: $ExcludeExtensionsList
-    if (($ExcludeExtensionsList.Count -gt 0) -and (-not $item.PSIsContainer)) {
-        # Using main script's logic for extension checking
-        $itemExtension = if ($item.Extension) { $item.Extension.ToLowerInvariant().TrimStart('.') } else { '' } 
-        if ($ExcludeExtensionsList -contains $itemExtension) { # Using -contains as per original
-             Write-Verbose "Excluding top-level file '$($item.Name)' due to extension match (-e)"
-             $excludeFileExt = $true
+    if ($ExcludeExtensionsList.Count -gt 0 -and (-not $item.PSIsContainer)) {
+        $fileNameLower = $item.Name.ToLowerInvariant() # Match case-insensitively
+    
+        foreach ($pattern in $ExcludeExtensionsList) {
+            # $pattern is already lowercase from preprocessing
+            if ($fileNameLower -like $pattern) {
+                Write-Verbose "Excluding top-level file '$($item.Name)' due to pattern match '$pattern' (-e)"
+                $excludeFile = $true
+                break # File matched a pattern, no need to check others
+            }
         }
     }
 
     # --- Final Decision ---
-    return ($include -and (-not $excludeDir) -and (-not $excludeFileExt))
+    return ($include -and (-not $excludeDir) -and (-not $excludeFile))
     # --- End REPLACEMENT Where-Object Block ---
 })
 # Defensive filter for nulls
