@@ -1,22 +1,35 @@
-[CmdletBinding(DefaultParameterSetName = 'Default')]
+[CmdletBinding(DefaultParameterSetName = 'Default')] # Use 'Default' set when no command is given
 param(
-    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Add')] 
+    # --- Command Parameter ---
+    # Mandatory Pos 0 ONLY for action commands (Add*, List, Remove, Rename)
+    # Optional Pos 0 for the 'Default' set (when just 'pp' is run)
+    # NOT part of the HelpSwitch set
+    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'AddDefault')]
+    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'AddWithName')]
+    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'List')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Rename')]
-    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'List')]
-    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Help')]
-    [Parameter(Mandatory = $false, Position = 0, ParameterSetName = 'Default')]
+    [Parameter(Mandatory = $false, Position = 0, ParameterSetName = 'Default')] # Optional in Default set
     [ValidateSet('Add', 'List', 'Remove', 'Rename', 'Help', 'ls', IgnoreCase = $true)]
     [string]$Command,
 
-    [Parameter(Mandatory = $false, Position = 1, ParameterSetName = 'Add')]
+    # --- Path Parameter ---
+    [Parameter(Mandatory = $false, Position = 1, ParameterSetName = 'AddDefault')]
+    [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'AddWithName')]
     [Alias('p')]
     [string]$Path = $PWD.Path,
 
-    [Parameter(Mandatory = $false, ParameterSetName = 'Add')]
+    [Parameter(Mandatory = $true, Position = 2, ParameterSetName = 'AddWithName')]
+    [string]$Name,
+
+    # --- Group Parameter ---
+    [Parameter(Mandatory = $false, ParameterSetName = 'AddDefault')]
+    [Parameter(Mandatory = $false, ParameterSetName = 'AddWithName')]
     [Alias('g')]
     [string]$Group,
 
+    # --- Parameters for specific command actions ---
+    # Ensure ParameterSetName matches the $Command values used above
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Rename')]
     [int]$Index,
@@ -32,24 +45,42 @@ param(
     [ValidateSet(1, 2, 3)]
     [int]$ColorMode,
 
+    # --- Help Switch Parameter ---
+    # Defines the HelpSwitch set. No other parameters should be mandatory in this set.
     [Parameter(Mandatory = $true, ParameterSetName = 'HelpSwitch')]
     [Alias('h')]
     [switch]$Help,
 
+    # --- Remaining Arguments ---
+    # Applies if arguments remain after binding others
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$RemainingArgs
 )
-if ($Help) {
-    # Check if the first remaining argument is 'web'
+
+# --- SCRIPT LOGIC ---
+
+# --- 1. Handle Help Switch FIRST ---
+# Use $PSCmdlet.ParameterSetName for the most reliable check
+if ($PSCmdlet.ParameterSetName -eq 'HelpSwitch') {
+
     if ($RemainingArgs -and $RemainingArgs[0] -eq 'web') {
-        Start-Process 'https://github.com/black-ether'
-        exit
+       Start-Process 'https://github.com/black-ether'
+       exit
     } else {
-        $Command = 'Help'
+    Show-Help
+       exit
     }
 }
 
-if ($Command -eq 'ls') {
+# --- 2. Handle Default Action (No Command Provided) ---
+# This is selected if ParameterSetName is 'Default' AND $Command was not bound
+if ($PSCmdlet.ParameterSetName -eq 'Default' -and -not $PSBoundParameters.ContainsKey('Command')) {
+    Show-MinimalHelp
+    exit
+}
+
+# --- 3. Handle 'ls' Alias ---
+if ($PSBoundParameters.ContainsKey('Command') -and $Command -eq 'ls') {
     $Command = 'List'
 }
 
@@ -120,8 +151,6 @@ if ($configFilePath -and (Test-Path $configFilePath)) {
 }
 # --- End Configuration Loading ---
 
-# Example of how to call it (optional, just for testing)
-# Show-Help-Minimal
 function Test-IsValidVariableName {
     param([string]$Name)
     return (![string]::IsNullOrEmpty($Name)) -and ($Name -match '^[a-zA-Z_][a-zA-Z0-9_-]*$')
@@ -610,7 +639,7 @@ function Format-PowerPathListRow {
                 $maskedPath = $pathContent -replace [regex]::Escape($userHome), "~"
 
                 # $parts += if ($c4) { "$b[${c4}m${pathContent}  $e" } else { $pathContent }
-                $parts += if ($c4) { "$b[${c4}m${maskedPath}$e" } else { $maskedPath }
+                $parts += if ($c4) { "$b[${c4}m${maskedPath}  $e" } else { $maskedPath }
 
                 
             }
@@ -622,30 +651,77 @@ function Format-PowerPathListRow {
 
 switch ($Command.ToLower()) {
     'add' {
-        Write-Debug "=== ADD COMMAND DEBUG ==="
-        Write-Debug "Path: [$Path]"
-        Write-Debug "Group: [$Group] (Exists: $($PSBoundParameters.ContainsKey('Group')))"
-        Write-Debug "Target Data File: [$(if ($Group) { "pp_list_$Group.csv" } else { $dataFile })]"
-        try {
-            $resolvedPath = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
-            if (-not (Test-Path -LiteralPath $resolvedPath)) {
-                Write-Error "'$resolvedPath' does not exist or is not accessible."; break
-            }
-        } catch { 
-            Write-Error "Failed to resolve '$Path'"
-            Write-Debug "Add Command Error: $($_.Exception.Message)" 
-            throw $_ #debug line
-            break 
-        }
+        # --- Initialize variables ---
+        $resolvedPathToAdd = $null
+        $customNameToStore = ''
+        $isReinterpretingPathAsName = $false # Flag to track reinterpretation
 
-        $varName = Split-Path -Path $resolvedPath -Leaf
-        $varNameSanitized = $varName -replace '[^\w]', '_'
-        $envVarExists = $null -ne [Environment]::GetEnvironmentVariable($varNameSanitized)
-        $psVarExists = Get-Variable -Name $varNameSanitized -Scope Global -ErrorAction SilentlyContinue
-        if ($envVarExists -or $psVarExists) {
-            Write-Warning "The name '$varName' conflicts with an existing environment or PowerShell variable. This may cause unexpected behavior."
+        # --- Check for Path Reinterpretation as Name ---
+        # Conditions: AddDefault set, Path provided, Group provided, Path !Exists, Path IsValidVarName
+        if ($PSCmdlet.ParameterSetName -eq 'AddDefault' -and
+            $PSBoundParameters.ContainsKey('Path') -and # Path was explicitly given
+            $Path -ne $PWD.Path -and # Make sure it wasn't explicitly '.' or $PWD
+            $PSBoundParameters.ContainsKey('Group') -and # Group must be specified for this specific case
+            -not (Test-Path -LiteralPath $Path -ErrorAction SilentlyContinue) -and # Path does NOT exist
+            (Test-IsValidVariableName -Name $Path) ) { # Path IS a valid variable name
+
+            # *** Reinterpret Path as Name for Current Directory ***
+            Write-Debug "Reinterpreting provided argument '$Path' as custom name for current directory (Group: '$Group')."
+            $isReinterpretingPathAsName = $true
+            $customNameToStore = $Path          # Use the non-path argument as the custom name
+            $resolvedPathToAdd = $PWD.Path      # Set the path to add to the current directory ($PWD)
+
+            # Optional: Double-check the name validity (might be redundant but safe)
+            if (-not (Test-IsValidVariableName -Name $customNameToStore)) {
+                 Write-Error "Invalid custom name derived from argument: '$customNameToStore'."
+                 break # Exit Add command
+            }
+
+        } else {
+            # *** Standard Path and Name Determination ***
+            $isReinterpretingPathAsName = $false # Ensure flag is false
+
+            # 1. Determine Custom Name (if AddWithName set was used)
+            if ($PSBoundParameters.ContainsKey('Name')) { # Check if 'Name' parameter (Pos 2) is bound
+                if (-not (Test-IsValidVariableName -Name $Name)) {
+                    Write-Error "Invalid custom name provided: '$Name'. Names must start with a letter or underscore..."
+                    break # Exit Add command
+                }
+                $customNameToStore = $Name
+                Write-Debug "Using Custom Name '$customNameToStore' from parameter."
+            } else {
+                Write-Debug "No custom name provided via positional parameter."
+            }
+
+            # 2. Resolve Path (using the bound $Path value, which might be default $PWD or user-provided)
+            try {
+                $resolvedPathToAdd = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
+                # Basic check after resolution (might be slightly redundant)
+                if (-not (Test-Path -LiteralPath $resolvedPathToAdd)) {
+                    Write-Error "Resolved path '$resolvedPathToAdd' does not exist or is not accessible."; break
+                }
+            } catch {
+                # This catches errors resolving genuinely intended paths OR the default $PWD
+                Write-Error "Failed to resolve path: '$Path'"
+                Write-Debug "Add Command Error: $($_.Exception.Message)"
+                break # Exit Add command
+            }
+        } # End Standard Path/Name Determination
+
+
+        # --- Variable Name Conflict Check (Uses final determined path/name) ---
+        $potentialVarNameInfo = Get-PowerPathVariableInfo -Path $resolvedPathToAdd -PathIndex 999 -CustomName $customNameToStore # Use dummy index for check
+        $potentialVarName = $potentialVarNameInfo.Name
+        if ($potentialVarName) {
+            $envVarExists = $null -ne [Environment]::GetEnvironmentVariable($potentialVarName)
+            $psVarExists = Get-Variable -Name $potentialVarName -Scope Global -ErrorAction SilentlyContinue
+            if ($envVarExists -or $psVarExists) {
+                Write-Warning "The intended variable name '$potentialVarName' (derived from path or custom name) might conflict with an existing environment or PowerShell variable. This could cause issues."
+            }
         }
-        
+        # --- End Conflict Check ---
+
+        # --- Determine target file and load mappings ---
         if ($PSBoundParameters.ContainsKey('Group')) {
             $targetDataFile = Join-Path $storageDir "pp_list_$($Group.ToLower()).csv"
             $mappings = [System.Collections.Generic.List[object]]@(Get-PowerPathMappings -FilePath $targetDataFile)
@@ -656,24 +732,72 @@ switch ($Command.ToLower()) {
             }
             $mappings = $global:powerpathMappings
         }
-        if (-not $mappings) {
-            $mappings = [System.Collections.Generic.List[object]]::new()
-        }
-
-        # Additional type safety check
+        if (-not $mappings) { $mappings = [System.Collections.Generic.List[object]]::new() }
         if (-not ($mappings -is [System.Collections.Generic.List[object]])) {
-            $mappings = [System.Collections.Generic.List[object]]@($mappings)
+             $mappings = [System.Collections.Generic.List[object]]@($mappings)
         }
+        # --- End Loading Mappings ---
 
-        if ($resolvedPath -notin $mappings.Path) {
+        # --- Check Existence, Add or Update/Warn ---
+        # Use $resolvedPathToAdd for checking
+        $existingMappingIndex = $mappings.FindIndex({$_.Path -eq $resolvedPathToAdd})
+
+        if ($existingMappingIndex -eq -1) {
+            # Path does not exist, add it
             try {
                 $mappings.Add([PSCustomObject]@{
-                    Index      = 0
-                    Path       = $resolvedPath
-                    CustomName = ''
+                    Index      = 0 # Will be re-indexed
+                    Path       = $resolvedPathToAdd   # Use determined path
+                    CustomName = $customNameToStore # Use determined name
                 })
 
-                # Reindex all paths
+                # Reindex
+                $reindexedMappings = [System.Collections.Generic.List[object]]::new()
+                $currentIndex = 1
+                foreach ($mapping in ($mappings | Sort-Object Path)) {
+                    $reindexedMappings.Add([PSCustomObject]@{
+                        Index      = $currentIndex
+                        Path       = $mapping.Path
+                        CustomName = $mapping.CustomName # Preserve name
+                    })
+                    $currentIndex++
+                }
+
+                # Export and update variables
+                Export-And-Update -reindexedMappings $reindexedMappings -targetDataFile $targetDataFile -Group:$PSBoundParameters.ContainsKey('Group')
+
+                # Output success message
+                $groupMsg = if ($PSBoundParameters.ContainsKey('Group')) { " to group '$Group'" } else { " to default storage" }
+                # Adjust description if path was reinterpreted
+                $pathDesc = if ($isReinterpretingPathAsName) { "(Current Directory)" } else { "'$resolvedPathToAdd'" }
+                $nameMsg = if ($customNameToStore) { " with name '$customNameToStore'" } else { "" }
+                $userHome = [Environment]::GetFolderPath('UserProfile')
+                $fileMsgBase = if ($PSBoundParameters.ContainsKey('Group')) { $targetDataFile } else { $dataFile }
+                $maskedFile = $fileMsgBase -replace [regex]::Escape($userHome), "~"
+
+                Write-Host "Added: $pathDesc$nameMsg$groupMsg (file: '$maskedFile')"
+
+            } catch {
+                Write-Error "Failed to add path '$resolvedPathToAdd' to '$targetDataFile'. Error: $($_.Exception.Message)"
+                 if ($_.Exception.InnerException) { Write-Error "[Inner Exception] $($_.Exception.InnerException.Message)" }
+            }
+        } else {
+            # Path already exists
+            $existingMapping = $mappings[$existingMappingIndex]
+            $groupMsg = if ($PSBoundParameters.ContainsKey('Group')) { "group '$Group'" } else { 'default storage' }
+            # Use determined path in message
+            $warningMessageBase = "Path '$resolvedPathToAdd'"
+            if ($isReinterpretingPathAsName) { $warningMessageBase += " (Current Directory)" } # Clarify if needed
+            $warningMessage = "$warningMessageBase already exists in $groupMsg."
+
+            # Check if a NEW name was provided (either positionally or via reinterpretation)
+            # AND it's different from the existing one
+            $nameProvided = $PSBoundParameters.ContainsKey('Name') -or $isReinterpretingPathAsName
+            if ($nameProvided -and $existingMapping.CustomName -ne $customNameToStore) {
+                Write-Warning "$warningMessage Updating assigned name to '$customNameToStore'."
+                $existingMapping.CustomName = $customNameToStore # Update the name in the list
+
+                # Reindex needed because variable name might change
                 $reindexedMappings = [System.Collections.Generic.List[object]]::new()
                 $currentIndex = 1
                 foreach ($mapping in ($mappings | Sort-Object Path)) {
@@ -688,24 +812,13 @@ switch ($Command.ToLower()) {
                 # Export and update variables
                 Export-And-Update -reindexedMappings $reindexedMappings -targetDataFile $targetDataFile -Group:$PSBoundParameters.ContainsKey('Group')
 
-                # Output success message
-                if ($PSBoundParameters.ContainsKey('Group')) {
-                    $userHome = [Environment]::GetFolderPath('UserProfile')
-                    $maskedFile = $targetDataFile -replace [regex]::Escape($userHome), "~"
-                    Write-Host "Added: $resolvedPath to group '$Group' (file: $maskedFile)"
-                } else {
-                    Write-Host "Added: $resolvedPath to default storage (file: $targetDataFile)"
-                }
-            } catch { 
-                Write-Error "Failed to add path '$resolvedPath' to '$targetDataFile'. Error: $($_.Exception.Message)"
-                if ($_.Exception.InnerException) {
-                    Write-Error "[Inner Exception] $($_.Exception.InnerException.Message)"
-                }
+            } else {
+                # Just issue the standard warning if no relevant name change occurred
+                Write-Warning $warningMessage
             }
-        } else {
-            Write-Warning "Path '$resolvedPath' already exists in $(if ($Group) { "group '$Group'" } else { 'storage' })"
-        }
-    }
+        } # End Add/Update Logic
+        break # Added break statement at the end of the 'add' case
+    } # End 'add' case
     'list' {
         # --- Determine Effective Color Mode ---
         # Priority: Command-line parameter -> Config file -> Default (1)
@@ -1078,8 +1191,5 @@ switch ($Command.ToLower()) {
         Show-Help
         exit 0
     }
-    Default {
-        Show-MinimalHelp
-        exit 0
-    }
+
 }
