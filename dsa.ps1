@@ -46,8 +46,8 @@ param(
     [switch]$ShowFolderFileCount,
 
     [Parameter(ParameterSetName = 'Default')]
-    [Alias('e')]
-    [string[]]$Exclude,
+    [Alias('xf')]
+    [string[]]$ExcludeFilesParam,
 
     [Parameter(ParameterSetName = 'Default')]
     [string[]]$Color, # Accepts pairs like: element1 code1 element2 code2 ...
@@ -56,11 +56,11 @@ param(
     [Parameter(ParameterSetName = 'Reset', Mandatory = $true)]
     [switch]$ResetColors,
 
-    [Alias('x')]
-    [string[]]$ExcludeFolder = @(),
+    [Alias('xd')]
+    [string[]]$ExcludeDirectory = @(),
 
     [Parameter()]
-    [Alias('reg', 'xr')]
+    [Alias('reg', 'xdr')]
     [string[]]$ExcludeFolderRegex, 
 
     [Parameter(ParameterSetName = 'Default')]
@@ -71,6 +71,9 @@ param(
     [Alias('gb')]
     [ValidateSet('dma', 'dmd')]
     [string]$GroupBy,
+
+    [Parameter()] [string]$MinSize,
+    [Parameter()] [string]$MaxSize,
 
     [Parameter(ParameterSetName = 'Help', Mandatory = $true)]
     [Alias('h')]
@@ -424,6 +427,33 @@ function ConvertTo-SortArgument {
     Write-Verbose "ConvertTo-SortArgument parsed keys to: $($sortArgs | ConvertTo-Json -Depth 1 -Compress)"
     return $sortArgs.ToArray()
 }
+
+function Convert-SizeToBytes {
+    param(
+        [Parameter(Mandatory)]
+        [string]$SizeString
+    )
+    $SizeString = $SizeString.Trim()
+    if ($SizeString -match '^(\d+(\.\d+)?)\s*(k|m|g)?b?$') {
+        $value = [double]$Matches[1]
+        $unit = $Matches[3].ToLower()
+        try {
+            switch ($unit) {
+                'k' { return [long]($value * 1KB) }
+                'm' { return [long]($value * 1MB) }
+                'g' { return [long]($value * 1GB) }
+                default { return [long]$value } # No unit or just 'b', assume bytes
+            }
+        } catch {
+             Write-Error "Error converting size '$SizeString' to bytes (potential overflow?): $($_.Exception.Message)"
+             return $null
+        }
+    } else {
+        Write-Warning "Invalid size format: '$SizeString'. Could not convert to bytes."
+        return $null
+    }
+}
+
 function Build-TreeData {
     param(
         [string]$currentPath,
@@ -431,7 +461,7 @@ function Build-TreeData {
         [int]$maxDepth, # Assuming 0 means infinite depth based on main script usage
         [bool]$showHidden = $false,
         [bool]$showDirectoryOnly = $false,
-        [string[]]$ExcludeExtensions = @(),
+        [string[]]$ExcludeFiles = @(),
         [object]$SortPropertyParam # Should contain args suitable for Sort-Object
     )
 
@@ -452,9 +482,9 @@ function Build-TreeData {
                 # Apply filtering logic consistent with your main script
                 $include = (-not $showDirectoryOnly -or $item.PSIsContainer)
                 $excludeByFilter = $false
-                if (($ExcludeExtensions.Count -gt 0) -and (-not $item.PSIsContainer)) {
+                if (($ExcludeFiles.Count -gt 0) -and (-not $item.PSIsContainer)) {
                     $itemExtension = if ($item.Extension) { $item.Extension.ToLowerInvariant().TrimStart('.') } else { '' }
-                    if ($ExcludeExtensions -contains $itemExtension) { $excludeByFilter = $true }
+                    if ($ExcludeFiles -contains $itemExtension) { $excludeByFilter = $true }
                 }
                 return ($include -and (-not $excludeByFilter))
             }
@@ -496,7 +526,7 @@ function Build-TreeData {
                         maxDepth          = $maxDepth # Pass original maxDepth down
                         showHidden        = $showHidden
                         showDirectoryOnly = $showDirectoryOnly
-                        ExcludeExtensions = $ExcludeExtensions
+                        ExcludeFiles = $ExcludeFiles
                         SortPropertyParam = $SortPropertyParam
                     }
                     # Recursively call and assign the result to Children
@@ -672,7 +702,7 @@ function Invoke-TreeRecursion {
         [bool]$showDirectoryOnly = $false,
         $IndexCounterRef,
         [hashtable]$LocalColorSettings,
-        [string[]]$ExcludeExtensions = @(),
+        [string[]]$ExcludeFiles = @(),
         [bool]$ShowSizeParam = $false,
         [bool]$ShowFolderFileCountParam = $false,
         [bool]$ShowMetaDataParameter = $false,
@@ -682,30 +712,27 @@ function Invoke-TreeRecursion {
         [bool]$slash
     )
 
-    # $excludedDirs = $ExcludeFolder
+    # $excludedDirs = $ExcludeDirectory
     $localAnsiReset = "$([char]0x1b)[0m"
 
     $gciParams = @{ LiteralPath = $currentPath; ErrorAction = 'SilentlyContinue' }
     if ($showHidden) { $gciParams.Force = $true }
 
         # Get items, filter nulls just in case
-        # Get items, filter nulls just in case
     $filteredItems = @(Get-ChildItem @gciParams | Where-Object {
         # --- Start REPLACEMENT Where-Object Block for Invoke-TreeRecursion ---
         $item = $_
-        
-        # Base inclusion check using function's parameters
         $include = (-not $showDirectoryOnly -or $item.PSIsContainer) 
-        
         $excludeDir = $false
         $excludeFile = $false 
+        $sizeOk = $true
 
         # --- Folder Exclusion ---
         if ($item.PSIsContainer) {
-            # 1. Check -like patterns (-x / $ExcludeFolder)
-            # Accessing $ExcludeFolder directly (assuming it's available from script scope or passed appropriately)
-            if ($PSBoundParameters.ContainsKey('ExcludeFolder') -and $ExcludeFolder) { 
-                foreach ($likePattern in $ExcludeFolder) {
+            # 1. Check -like patterns (-x / $ExcludeDirectory)
+            # Accessing $ExcludeDirectory directly (assuming it's available from script scope or passed appropriately)
+            if ($PSBoundParameters.ContainsKey('ExcludeDirectory') -and $ExcludeDirectory) { 
+                foreach ($likePattern in $ExcludeDirectory) {
                     if ($item.Name -like $likePattern) {
                         Write-Verbose "Excluding directory '$($item.Name)' during recursion due to -like match on '$likePattern' (-x)"
                         $excludeDir = $true
@@ -732,20 +759,55 @@ function Invoke-TreeRecursion {
         }
 
         # --- File Exclusion ---
-        if ($ExcludeExtensions.Count -gt 0 -and (-not $item.PSIsContainer)) {
-            $fileNameLower = $item.Name.ToLowerInvariant() # Match case-insensitively
-            
-            foreach ($pattern in $ExcludeExtensions) {
-                if ($fileNameLower -like $pattern) {
-                    Write-Verbose "Excluding file '$($item.Name)' during recursion due to pattern match '$pattern' (-e)"
+        if (-not $excludeDir -and (-not $item.PSIsContainer) -and $ExcludeFilesList.Count -gt 0) { # Or $ExcludeFiles in the function
+            # Use the original item name
+            foreach ($pattern in $ExcludeFilesList) { # Or $ExcludeFiles
+                # Match original name against the original pattern
+                if ($item.Name -match $pattern) {
+                    Write-Verbose "Excluding file '$($item.Name)' due to pattern match '$pattern' (-xf)"
                     $excludeFile = $true
-                    break # File matched a pattern, no need to check others
+                    break
                 }
             }
         }
 
+            # --- Size Exclusion ---
+        # Apply only if not already excluded by name/type/folder rules AND if it's a file
+        if (-not $excludeDir -and -not $excludeFile) {
+            $itemSize = [long]-1 # Default to -1 (unknown/error)
+    
+            if (-not $item.PSIsContainer) {
+                # It's a file, use its Length property
+                $itemSize = $item.Length
+                Write-Verbose "Checking file '$($item.Name)' during recursion size: $itemSize bytes"
+            }
+            elseif ($item.PSIsContainer) {
+                # It's a directory, call Get-FolderSizeBytesRobo
+                # Use the function's $showHidden parameter
+                Write-Verbose "Calculating size for directory '$($item.FullName)' during recursion..."
+                $itemSize = Get-FolderSizeBytesRobo -LiteralPath $item.FullName -ShowHidden:$showHidden
+                 Write-Verbose "Calculated size for directory '$($item.FullName)' during recursion: $itemSize bytes"
+            }
+    
+            # Only apply size filter if we got a valid size (>= 0)
+            if ($itemSize -ge 0) {
+                # Check MinSize (using $script:minSizeBytes)
+                if ($null -ne $script:minSizeBytes -and $itemSize -lt $script:minSizeBytes) {
+                    $sizeOk = $false
+                     Write-Verbose "Excluding '$($item.Name)' during recursion (size $($itemSize) B) - below MinSize ($($script:minSizeBytes) B)"
+                }
+                # Check MaxSize only if MinSize check passed
+                if ($sizeOk -and $null -ne $script:maxSizeBytes -and $itemSize -gt $script:maxSizeBytes) {
+                    $sizeOk = $false
+                    Write-Verbose "Excluding '$($item.Name)' during recursion (size $($itemSize) B) - above MaxSize ($($script:maxSizeBytes) B)"
+                }
+            } else {
+                Write-Verbose "Could not determine size for '$($item.Name)' during recursion (returned $itemSize). Skipping size filter for this item."
+                # Keep $sizeOk = $true if size determination failed? Or set to $false? Currently keeping $true.
+            }
+        }
         # --- Final Decision ---
-        return ($include -and (-not $excludeDir) -and (-not $excludeFile))
+        return ($include -and (-not $excludeDir) -and (-not $excludeFile) -and $sizeOk)
         # --- End REPLACEMENT Where-Object Block ---
     })
     $filteredItems = $filteredItems | Where-Object { $null -ne $_ }
@@ -846,7 +908,7 @@ function Invoke-TreeRecursion {
                 $childParams = @{
                     currentPath = $item.FullName; currentDepth = $currentDepth + 1; maxDepth = $maxDepth
                     indent = $childIndent; showHidden = $showHidden; showDirectoryOnly = $showDirectoryOnly
-                    LocalColorSettings= $LocalColorSettings; ExcludeExtensions = $ExcludeExtensions
+                    LocalColorSettings= $LocalColorSettings; ExcludeFiles = $ExcludeFiles
                     ShowSizeParam = $ShowSizeParam; IndexCounterRef = $IndexCounterRef
                     DisplayedFoldersRef = $DisplayedFoldersRef; DisplayedFilesRef = $DisplayedFilesRef
                     SortPropertyParam = $SortPropertyParam; ShowFolderFileCountParam = $ShowFolderFileCountParam
@@ -899,9 +961,11 @@ $Script:dsaIndexedPaths = @() # Initialize an empty array with script scope
 if ($Index.IsPresent) { $indexRef = [ref]$Script:dsa_index_counter }
 
 # 4. Prep Exclude List
-$ExcludeExtensionsList = @()
-if ($PSBoundParameters.ContainsKey('Exclude')) {
-    $ExcludeExtensionsList = $Exclude | ForEach-Object { $_.ToLowerInvariant().TrimStart('.') }
+$ExcludeFilesList = @()
+if ($PSBoundParameters.ContainsKey('ExcludeFilesParam')) {
+    $ExcludeFilesList = $ExcludeFilesParam | ForEach-Object { # Assuming -xf maps to -ExcludeFilesParam
+        $_.Trim()
+    } | Where-Object { $_ -ne '' }
 }
 
 # 5. Init Displayed Counters
@@ -912,27 +976,58 @@ $displayedFilesRef = [ref]$Script:displayedFiles
 $Script:IndexConflictWarnings = [System.Collections.Generic.List[string]]::new()
 
 
+# 5.5 Initialize size variables in script scope
+$script:minSizeBytes = $null
+$script:maxSizeBytes = $null
+
+# Parse MinSize parameter if provided
+if ($PSBoundParameters.ContainsKey('MinSize')) {
+    $script:minSizeBytes = Convert-SizeToBytes $MinSize
+    if ($null -eq $script:minSizeBytes -and -not [string]::IsNullOrEmpty($MinSize)) { # Check if conversion failed for non-empty input
+        Write-Error "Invalid -MinSize value '$MinSize'. Please use format like '100', '50kb', '10mb', '1.5gb'."
+        # Consider exiting or handling the error appropriately
+        # Exit # Example: Exit if invalid
+    }
+}
+
+# Parse MaxSize parameter if provided
+if ($PSBoundParameters.ContainsKey('MaxSize')) {
+    $script:maxSizeBytes = Convert-SizeToBytes $MaxSize
+    if ($null -eq $script:maxSizeBytes -and -not [string]::IsNullOrEmpty($MaxSize)) { # Check if conversion failed for non-empty input
+        Write-Error "Invalid -MaxSize value '$MaxSize'. Please use format like '100', '50kb', '10mb', '1.5gb'."
+        # Consider exiting or handling the error appropriately
+        # Exit # Example: Exit if invalid
+    }
+}
+
+# Optional: Validate MinSize is not greater than MaxSize
+if ($null -ne $script:minSizeBytes -and $null -ne $script:maxSizeBytes -and $script:minSizeBytes -gt $script:maxSizeBytes) {
+    Write-Error "-MinSize ($MinSize) cannot be greater than -MaxSize ($MaxSize)."
+    # Consider exiting or handling the error appropriately
+    # Exit # Example: Exit if invalid
+}
+
+Write-Verbose "Filtering enabled - MinSize: $($minSizeBytes) bytes, MaxSize: $($maxSizeBytes) bytes"
+
+
 # 7. Get Top-Level Items and Prepare $topLevelContent
 $gciParams = @{ LiteralPath = $BasePath; ErrorAction = 'SilentlyContinue' }
 if ($All.IsPresent) { $gciParams.Force = $true }
-# $excludedDirs = $ExcludeFolder
+# $excludedDirs = $ExcludeDirectory
 
 Write-Verbose "Getting top-level items from $BasePath"
 $filteredTopLevelItems = @(Get-ChildItem @gciParams | Where-Object {
-    # --- Start REPLACEMENT Where-Object Block for Top-Level ---
     $item = $_
-
-    # Base inclusion check using main script's parameters/flags
     $include = (-not $DirectoryOnly.IsPresent -or $item.PSIsContainer) 
-
     $excludeDir = $false
     $excludeFile = $false
+    $sizeOk = $true 
 
     # --- Folder Exclusion ---
     if ($item.PSIsContainer) {
-        # 1. Check -like patterns (-x / $ExcludeFolder)
-        if ($PSBoundParameters.ContainsKey('ExcludeFolder') -and $ExcludeFolder) { 
-            foreach ($likePattern in $ExcludeFolder) {
+        # 1. Check -like patterns (-x / $ExcludeDirectory)
+        if ($PSBoundParameters.ContainsKey('ExcludeDirectory') -and $ExcludeDirectory) { 
+            foreach ($likePattern in $ExcludeDirectory) {
                 if ($item.Name -like $likePattern) {
                     Write-Verbose "Excluding top-level directory '$($item.Name)' due to -like match on '$likePattern' (-x)"
                     $excludeDir = $true
@@ -958,22 +1053,57 @@ $filteredTopLevelItems = @(Get-ChildItem @gciParams | Where-Object {
     }
 
     # --- File Exclusion ---
-    # Using the main script's variable: $ExcludeExtensionsList
-    if ($ExcludeExtensionsList.Count -gt 0 -and (-not $item.PSIsContainer)) {
-        $fileNameLower = $item.Name.ToLowerInvariant() # Match case-insensitively
-    
-        foreach ($pattern in $ExcludeExtensionsList) {
-            # $pattern is already lowercase from preprocessing
-            if ($fileNameLower -like $pattern) {
-                Write-Verbose "Excluding top-level file '$($item.Name)' due to pattern match '$pattern' (-e)"
+    # Using the main script's variable: $ExcludeFilesList
+    if (-not $excludeDir -and (-not $item.PSIsContainer) -and $ExcludeFilesList.Count -gt 0) { # Or $ExcludeFiles in the function
+        # Use the original item name
+        foreach ($pattern in $ExcludeFilesList) { # Or $ExcludeFiles
+            # Match original name against the original pattern
+            if ($item.Name -match $pattern) {
+                Write-Verbose "Excluding file '$($item.Name)' due to pattern match '$pattern' (-xf)"
                 $excludeFile = $true
-                break # File matched a pattern, no need to check others
+                break
             }
         }
     }
 
+    # --- Size Exclusion ---
+    # Apply only if not already excluded by name/type/folder rules
+    if (-not $excludeDir -and -not $excludeFile) {
+        $itemSize = [long]-1 # Default to -1 (unknown/error)
+
+        if (-not $item.PSIsContainer) {
+            # It's a file, use its Length property
+            $itemSize = $item.Length
+            Write-Verbose "Checking file '$($item.Name)' size: $itemSize bytes"
+        }
+        elseif ($item.PSIsContainer) {
+            # It's a directory, call Get-FolderSizeBytesRobo
+            # Use $All.IsPresent for the -ShowHidden equivalent in top-level scope
+            Write-Verbose "Calculating size for directory '$($item.FullName)'..."
+            $itemSize = Get-FolderSizeBytesRobo -LiteralPath $item.FullName -ShowHidden:$All.IsPresent
+            Write-Verbose "Calculated size for directory '$($item.FullName)': $itemSize bytes"
+        }
+
+        # Only apply size filter if we got a valid size (>= 0)
+        if ($itemSize -ge 0) {
+            # Check MinSize (using $script:minSizeBytes)
+            if ($script:minSizeBytes -ne $null -and $itemSize -lt $script:minSizeBytes) {
+                $sizeOk = $false
+                Write-Verbose "Excluding '$($item.Name)' (size $($itemSize) B) - below MinSize ($($script:minSizeBytes) B)"
+            }
+            # Check MaxSize only if MinSize check passed
+            if ($sizeOk -and $script:maxSizeBytes -ne $null -and $itemSize -gt $script:maxSizeBytes) {
+                $sizeOk = $false
+                Write-Verbose "Excluding '$($item.Name)' (size $($itemSize) B) - above MaxSize ($($script:maxSizeBytes) B)"
+            }
+        } else {
+             Write-Verbose "Could not determine size for '$($item.Name)' (returned $itemSize). Skipping size filter for this item."
+             # Keep $sizeOk = $true if size determination failed? Or set to $false? Currently keeping $true.
+        }
+    }
+
     # --- Final Decision ---
-    return ($include -and (-not $excludeDir) -and (-not $excludeFile))
+    return ($include -and (-not $excludeDir) -and (-not $excludeFile) -and $sizeOk)
     # --- End REPLACEMENT Where-Object Block ---
 })
 # Defensive filter for nulls
@@ -1085,7 +1215,7 @@ if ($Json.IsPresent) {
         maxDepth          = $MaxDepth
         showHidden        = $All.IsPresent
         showDirectoryOnly = $DirectoryOnly.IsPresent
-        ExcludeExtensions = $ExcludeExtensionsList
+        ExcludeFiles = $ExcludeFilesList
         SortPropertyParam = ConvertTo-SortArgument -InputSortProperty $SortProperty
     }
     # Write-Host ($buildTreeParams | Out-String) -ForegroundColor Yellow
@@ -1222,7 +1352,7 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
                         $recursionParams = @{
                             currentPath = $item.FullName; currentDepth = 1; maxDepth = $MaxDepth
                             indent = $childIndent; showHidden = $All.IsPresent; showDirectoryOnly = $DirectoryOnly.IsPresent
-                            LocalColorSettings= $ColorSettings; ExcludeExtensions = $ExcludeExtensionsList
+                            LocalColorSettings= $ColorSettings; ExcludeFiles = $ExcludeFilesList
                             ShowSizeParam = $ShowSize.IsPresent; IndexCounterRef = $indexRef
                             DisplayedFoldersRef = $displayedFoldersRef; DisplayedFilesRef = $displayedFilesRef
                             SortPropertyParam = $SortProperty; ShowFolderFileCountParam = $ShowFolderFileCount.IsPresent
@@ -1306,7 +1436,7 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
                     $recursionParams = @{
                         currentPath = $item.FullName; currentDepth = 1; maxDepth = $MaxDepth
                         indent = $childIndent; showHidden = $All.IsPresent; showDirectoryOnly = $DirectoryOnly.IsPresent
-                        LocalColorSettings= $ColorSettings; ExcludeExtensions = $ExcludeExtensionsList
+                        LocalColorSettings= $ColorSettings; ExcludeFiles = $ExcludeFilesList
                         ShowSizeParam = $ShowSize.IsPresent; IndexCounterRef = $indexRef
                         DisplayedFoldersRef = $displayedFoldersRef; DisplayedFilesRef = $displayedFilesRef
                         SortPropertyParam = $SortProperty; ShowFolderFileCountParam = $ShowFolderFileCount.IsPresent
@@ -1346,9 +1476,9 @@ if ($ShowPathInfo.IsPresent) {
 
         # Calculate Excluded File Stats
         $excludedFilesSummary = "none"
-        if ($ExcludeExtensionsList.Count -gt 0) {
-            Write-Verbose "Calculating excluded file stats for extensions: $($ExcludeExtensionsList -join ', ')"
-            $excludedFiles = $allItemsForTotalStats | Where-Object { (-not $_.PSIsContainer) -and $_.Extension -and ($ExcludeExtensionsList -contains $_.Extension.ToLowerInvariant().TrimStart('.')) }
+        if ($ExcludeFilesList.Count -gt 0) {
+            Write-Verbose "Calculating excluded file stats for extensions: $($ExcludeFilesList -join ', ')"
+            $excludedFiles = $allItemsForTotalStats | Where-Object { (-not $_.PSIsContainer) -and $_.Extension -and ($ExcludeFilesList -contains $_.Extension.ToLowerInvariant().TrimStart('.')) }
             if ($excludedFiles.Count -gt 0) {
                  $excludedGroups = $excludedFiles | Group-Object -Property { $_.Extension.ToLowerInvariant() } | Sort-Object Name
                  $summaryParts = foreach ($group in $excludedGroups) { "$($group.Name) ($($group.Count))" }
