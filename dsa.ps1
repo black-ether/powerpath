@@ -1,5 +1,8 @@
 [CmdletBinding(DefaultParameterSetName = 'Default')]
 param(
+    [Parameter(Mandatory=$false)]
+    [Alias('Plain', 'NoAnsi')]
+    [switch]$NoColor,
     # --- Default Parameter Set (Tree View) ---
     [Parameter(ParameterSetName = 'Default', Position = 0)]
     [string]$Path = '.',
@@ -83,6 +86,8 @@ param(
 $helpModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\help'
 $helpModulePath = Join-Path -Path $helpModuleDir -ChildPath 'DSA.Help.psm1'
 Import-Module -Name $helpModulePath -Force
+$script:sizeCache = @{}  # Cache key: "Path:ShowHidden"
+
 function Get-DSAColorConfigPath {
     # Determine the script's root directory
     $scriptRoot = $PSScriptRoot
@@ -177,49 +182,39 @@ function Save-DSAColorSettings {
     }
 }
 function Get-FolderSizeBytesRobo {
-    param (
+    param(
         [Parameter(Mandatory = $false)]
-        [ValidateScript({Test-Path -LiteralPath $_ -PathType Container})]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Container })]
         [string]$LiteralPath,
-
         [Parameter(Mandatory = $false)]
         [bool]$ShowHidden = $false
     )
-
-    # Base Robocopy parameters
-    $robocopyParams = @(
-        $LiteralPath,
-        'NULL',
-        '/L',       # List only (no copy)
-        '/NJH',     # No Job Header
-        '/BYTES',   # Size in bytes
-        '/S',       # Include non-empty subdirectories
-        '/NC',      # No Class (disable file class)
-        '/NFL',     # No File List
-        '/NDL',     # No Directory List
-        '/MT:12'    # Multi-threaded (12 threads)
-    )
-
-    # Include hidden/system files if $ShowHidden is true
-    if ($ShowHidden) {
-        $robocopyParams += '/IA:HS' # Include files with Hidden/System attributes
+    # Generate a unique cache key
+    $cacheKey = "${LiteralPath}:${ShowHidden}"
+    # Return cached size if available
+    if ($script:sizeCache.ContainsKey($cacheKey)) {
+        Write-Verbose "Using cached size for '$LiteralPath' (ShowHidden=$ShowHidden)"
+        return $script:sizeCache[$cacheKey]
     }
-
+    # Proceed with robocopy if not cached
+    $robocopyParams = @(
+        $LiteralPath, 'NULL', '/L', '/NJH', '/BYTES', '/S', '/NC', '/NFL', '/NDL', '/MT:12'
+    )
+    if ($ShowHidden) { $robocopyParams += '/IA:HS' }
     try {
-        # Execute Robocopy and capture output, redirect stderr to null
-        # Add -ErrorAction SilentlyContinue to the Where-Object potentially
         $robocopyOutput = robocopy $robocopyParams 2>$null
-        $bytesLine = $robocopyOutput | Where-Object { $_ -match "Bytes\s*:" } -ErrorAction SilentlyContinue
-
+        $bytesLine = $robocopyOutput | Where-Object { $_ -match "Bytes\s*:" }
         if ($bytesLine -match "Bytes\s*:\s*(\d+)") {
-            return [long]$matches[1]
+            $size = [long]$matches[1]
+            $script:sizeCache[$cacheKey] = $size  # Cache the result
+            return $size
         } else {
-            Write-Verbose "Robocopy output did not contain expected Bytes line for '$LiteralPath'. Output: $($robocopyOutput -join "`n")"
-            return [long]-1 # Return -1 if size couldn't be parsed
+            Write-Verbose "Robocopy output did not contain Bytes line for '$LiteralPath'"
+            return -1
         }
     } catch {
         Write-Verbose "Error running Robocopy for '$LiteralPath': $($_.Exception.Message)"
-        return [long]-1 # Return -1 on execution error
+        return -1
     }
 }
 function Format-Bytes {
@@ -589,7 +584,21 @@ try {
     Write-Warning "Could not convert configuration value '$($ColorSettings.slash)' for 'slash' setting to Boolean. Defaulting to \$false."
     $slash = $true
 }
+if ($NoColor.IsPresent) {
+    Write-Verbose "Plain text output requested. Disabling ANSI colors."
+    $AnsiReset = '' 
 
+    # 1. Create an explicit, separate array of the keys first.
+    $keysArray = @($ColorSettings.Keys)
+
+    # 2. Iterate over the separate array of keys.
+    foreach ($key in $keysArray) {
+
+        $ColorSettings[$key] = ''
+    }
+    # $ColorSettings['slash'] = $false # Uncomment this if needed, place it after the loop
+
+}
 # --- Handle Parameter Sets ---
 if ($PSCmdlet.ParameterSetName -eq 'Reset') {
     Write-Host "Resetting color configuration to defaults..."
@@ -713,7 +722,7 @@ function Invoke-TreeRecursion {
     )
 
     # $excludedDirs = $ExcludeDirectory
-    $localAnsiReset = "$([char]0x1b)[0m"
+    # $localAnsiReset = "$([char]0x1b)[0m"
 
     $gciParams = @{ LiteralPath = $currentPath; ErrorAction = 'SilentlyContinue' }
     if ($showHidden) { $gciParams.Force = $true }
@@ -827,7 +836,12 @@ function Invoke-TreeRecursion {
         if ($needsSizeData) {
             $itemsToProcess = $filteredItems | Select-Object -Property *, @{
                 Name = 'CalculatedSize'; Expression = {
-                    $itemSize = [long]-1; try { if ($_.PSIsContainer) { $itemSize = Get-FolderSizeBytesRobo -LiteralPath $_.FullName -ShowHidden $showHidden } else { $itemSize = $_.Length } } catch { Write-Verbose "Err calc size $($_.FullName): $($_.Exception.Message)" }; return $itemSize
+                    $itemSize = [long]-1; try { if ($_.PSIsContainer) { 
+                        # This now uses the CACHED function
+                        Get-FolderSizeBytesRobo -LiteralPath $_.FullName -ShowHidden $showHidden 
+                    } else { 
+                        $_.Length 
+                    } } catch { Write-Verbose "Err calc size $($_.FullName): $($_.Exception.Message)" }; return $itemSize
                 }
             }
         } else {
@@ -849,13 +863,13 @@ function Invoke-TreeRecursion {
         $isLastItem = ($i -eq $sortedItems.Count - 1)
 
         # Standard prefix calculation
-        $prefix = if ($isLastItem) { "└── " } else { "├── " }
-        $coloredPrefix = "$($LocalColorSettings['line'])$prefix$localAnsiReset"
+        $prefix = if ($isLastItem) { "╰── " } else { "├── " }
+        $coloredPrefix = "$($LocalColorSettings['line'])$prefix$AnsiReset"
 
         # --- Index Logic in Invoke-TreeRecursion ---
         $indexPart = ""; if ($null -ne $IndexCounterRef) {
             $currentIndex = $IndexCounterRef.Value
-            $indexDisplay = "$($LocalColorSettings['indexB'])[$($LocalColorSettings['indexN'])$currentIndex$localAnsiReset$($LocalColorSettings['indexB'])]$localAnsiReset "
+            $indexDisplay = "$($LocalColorSettings['indexB'])[$($LocalColorSettings['indexN'])$currentIndex$AnsiReset$($LocalColorSettings['indexB'])]$AnsiReset "
             $existingVar = Get-Variable -Name $currentIndex -Scope Global -ErrorAction SilentlyContinue
             if ($null -ne $existingVar) {
                 if ($existingVar.Description -eq $Script:DSAVariableMarker) {
@@ -878,11 +892,11 @@ function Invoke-TreeRecursion {
         # --- Original Display Logic ---
         if ($item.PSIsContainer) {
             $folderSuffix = if ($slash -and (($currentDepth + 1) -le $maxDepth)) { "/" } else { "" }
-            $namePart = "$($LocalColorSettings['folderS'])$($item.Name)$folderSuffix$($localAnsiReset)" # folderS color
+            $namePart = "$($LocalColorSettings['folderS'])$($item.Name)$folderSuffix$($AnsiReset)" # folderS color
             $folderCountPart = ""; if ($ShowFolderFileCountParam) {
                  $countParams = @{ LiteralPath = $item.FullName; ErrorAction = 'SilentlyContinue' }; if ($showHidden) { $countParams.Force = $true }
                  $filesCount = (Get-ChildItem @countParams -File).Count; $dirsCount = (Get-ChildItem @countParams -Directory).Count
-                 $folderCountPart = " $($LocalColorSettings['meta'])[$($filesCount)/$($dirsCount) | F/D]$localAnsiReset"
+                 $folderCountPart = " $($LocalColorSettings['meta'])[$($filesCount)/$($dirsCount) | F/D]$AnsiReset"
              }
              $folderSizePart = ""; if ($ShowSizeParam) {
                  try {
@@ -890,18 +904,18 @@ function Invoke-TreeRecursion {
                      if ($null -eq $folderSize) { $folderSize = 0 }
                      $formattedFolderSize = Format-Bytes $folderSize -Concise
                      $sizeColor = if ($folderSize -ge 1GB) { "$([char]0x1b)[1;90m" } else { $LocalColorSettings['meta'] }
-                     $folderSizePart = " $sizeColor$formattedFolderSize$localAnsiReset"
+                     $folderSizePart = " $sizeColor$formattedFolderSize$AnsiReset"
                  } catch { Write-Verbose "Could not calculate size for '$($item.FullName)': $($_.Exception.Message)" }
              }
              $metaDataPart = ""; if ($ShowMetaDataParameter) {
                  $dateStr = $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); $attrStr = Format-FileAttributes $item.Attributes
-                 $metaDataPart = " $($LocalColorSettings['meta'])[$dateStr]"; if (-not [string]::IsNullOrEmpty($attrStr)) { $metaDataPart += " [$attrStr]" }; $metaDataPart += "$localAnsiReset"
+                 $metaDataPart = " $($LocalColorSettings['meta'])[$dateStr]"; if (-not [string]::IsNullOrEmpty($attrStr)) { $metaDataPart += " [$attrStr]" }; $metaDataPart += "$AnsiReset"
              }
-            Write-Host "$indent$coloredPrefix$indexPart$namePart$folderCountPart$folderSizePart$metaDataPart"
+            Write-Output "$indent$coloredPrefix$indexPart$namePart$folderCountPart$folderSizePart$metaDataPart"
 
             if (($currentDepth + 1) -le $maxDepth) {
                 $childIndentPrefix = if ($isLastItem) { "    " } else { "│   " }
-                $coloredChildIndentPrefix = "$($LocalColorSettings['line'])$childIndentPrefix$localAnsiReset"
+                $coloredChildIndentPrefix = "$($LocalColorSettings['line'])$childIndentPrefix$AnsiReset"
                 $childIndent = $indent + $coloredChildIndentPrefix
 
                 # --- Recursive Call - WITHOUT GroupBy ---
@@ -920,17 +934,17 @@ function Invoke-TreeRecursion {
         } else { # File
             if (-not $showDirectoryOnly) {
                 $DisplayedFilesRef.Value++
-                $namePart = "$($LocalColorSettings['file'])$($item.Name)$localAnsiReset"
+                $namePart = "$($LocalColorSettings['file'])$($item.Name)$AnsiReset"
                  $sizePart = ""; if ($ShowSizeParam) {
                      $formattedSize = Format-Bytes $item.Length -Concise
                      $sizeColor = if ($item.Length -ge 1GB) { "$([char]0x1b)[1;90m" } else { $LocalColorSettings['meta'] }
-                     $sizePart = " $sizeColor$formattedSize$localAnsiReset"
+                     $sizePart = " $sizeColor$formattedSize$AnsiReset"
                  }
                  $metaDataPart = ""; if ($ShowMetaDataParameter) {
                      $dateStr = $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); $attrStr = Format-FileAttributes $item.Attributes
-                     $metaDataPart = " $($LocalColorSettings['meta'])[$dateStr]"; if (-not [string]::IsNullOrEmpty($attrStr)) { $metaDataPart += " [$attrStr]" }; $metaDataPart += "$localAnsiReset"
+                     $metaDataPart = " $($LocalColorSettings['meta'])[$dateStr]"; if (-not [string]::IsNullOrEmpty($attrStr)) { $metaDataPart += " [$attrStr]" }; $metaDataPart += "$AnsiReset"
                  }
-                Write-Host "$indent$coloredPrefix$indexPart$namePart$sizePart$metaDataPart"
+                Write-Output "$indent$coloredPrefix$indexPart$namePart$sizePart$metaDataPart"
             }
         }
     } # End original recursive loop
@@ -1069,39 +1083,54 @@ $filteredTopLevelItems = @(Get-ChildItem @gciParams | Where-Object {
     # --- Size Exclusion ---
     # Apply only if not already excluded by name/type/folder rules
     if (-not $excludeDir -and -not $excludeFile) {
-        $itemSize = [long]-1 # Default to -1 (unknown/error)
 
-        if (-not $item.PSIsContainer) {
-            # It's a file, use its Length property
-            $itemSize = $item.Length
-            Write-Verbose "Checking file '$($item.Name)' size: $itemSize bytes"
-        }
-        elseif ($item.PSIsContainer) {
-            # It's a directory, call Get-FolderSizeBytesRobo
-            # Use $All.IsPresent for the -ShowHidden equivalent in top-level scope
-            Write-Verbose "Calculating size for directory '$($item.FullName)'..."
-            $itemSize = Get-FolderSizeBytesRobo -LiteralPath $item.FullName -ShowHidden:$All.IsPresent
-            Write-Verbose "Calculated size for directory '$($item.FullName)': $itemSize bytes"
-        }
+         # --- MODIFICATION START ---
+        # Check IF size filtering is enabled for this run BEFORE calculating anything
+        $isSizeFilteringActive = ($null -ne $script:minSizeBytes) -or ($null -ne $script:maxSizeBytes)
 
-        # Only apply size filter if we got a valid size (>= 0)
-        if ($itemSize -ge 0) {
-            # Check MinSize (using $script:minSizeBytes)
-            if ($script:minSizeBytes -ne $null -and $itemSize -lt $script:minSizeBytes) {
-                $sizeOk = $false
-                Write-Verbose "Excluding '$($item.Name)' (size $($itemSize) B) - below MinSize ($($script:minSizeBytes) B)"
+        # Only calculate and check size if MinSize or MaxSize parameters were actually used
+        if ($isSizeFilteringActive) {
+            Write-Verbose "Size filtering is active this run. Proceeding with size check for '$($item.Name)'."
+
+            $itemSize = [long]-1 # Default to -1 (unknown/error)
+
+            if (-not $item.PSIsContainer) {
+                # It's a file, use its Length property (cheap)
+                $itemSize = $item.Length
+                Write-Verbose "Checking file '$($item.Name)' size: $itemSize bytes"
             }
-            # Check MaxSize only if MinSize check passed
-            if ($sizeOk -and $script:maxSizeBytes -ne $null -and $itemSize -gt $script:maxSizeBytes) {
-                $sizeOk = $false
-                Write-Verbose "Excluding '$($item.Name)' (size $($itemSize) B) - above MaxSize ($($script:maxSizeBytes) B)"
+            elseif ($item.PSIsContainer) {
+                # It's a directory, call Get-FolderSizeBytesRobo (expensive)
+                # Use $All.IsPresent for the -ShowHidden equivalent in top-level scope
+                Write-Verbose "Calculating size for directory '$($item.FullName)' (Filter Active)..."
+                $itemSize = Get-FolderSizeBytesRobo -LiteralPath $item.FullName -ShowHidden:$All.IsPresent
+                Write-Verbose "Calculated size for directory '$($item.FullName)': $itemSize bytes (Filter Active)"
+            }
+
+            # Only apply size filter if we got a valid size (>= 0)
+            if ($itemSize -ge 0) {
+                # Check MinSize (using $script:minSizeBytes)
+                # $sizeOk is initialized to $true at the top of the Where-Object block
+                if ($null -ne $script:minSizeBytes -and $itemSize -lt $script:minSizeBytes) {
+                    $sizeOk = $false
+                    Write-Verbose "Excluding '$($item.Name)' (size $($itemSize) B) - below MinSize ($($script:minSizeBytes) B)"
+                }
+                # Check MaxSize only if MinSize check passed
+                if ($sizeOk -and ($null -ne $script:maxSizeBytes) -and $itemSize -gt $script:maxSizeBytes) {
+                    $sizeOk = $false
+                    Write-Verbose "Excluding '$($item.Name)' (size $($itemSize) B) - above MaxSize ($($script:maxSizeBytes) B)"
+                }
+            } else {
+                Write-Verbose "Could not determine size for '$($item.Name)' (returned $itemSize). Skipping size filter for this item."
+                # Keep $sizeOk = $true if size determination failed. If we can't check size, don't exclude based on it.
             }
         } else {
-             Write-Verbose "Could not determine size for '$($item.Name)' (returned $itemSize). Skipping size filter for this item."
-             # Keep $sizeOk = $true if size determination failed? Or set to $false? Currently keeping $true.
+            # Size filtering is NOT active for this run.
+            # $sizeOk remains $true (its initial value), so the item won't be excluded based on size.
+            Write-Verbose "Size filtering not active for '$($item.Name)'. Skipping size calculation in filter."
         }
-    }
 
+    }    
     # --- Final Decision ---
     return ($include -and (-not $excludeDir) -and (-not $excludeFile) -and $sizeOk)
     # --- End REPLACEMENT Where-Object Block ---
@@ -1241,8 +1270,8 @@ if ($Json.IsPresent) {
 
 # 6. Print Root Path
 if ($ShowPathInfo.IsPresent) {
-    Write-Host ""
-    Write-Host " $($ColorSettings['meta'])$BasePath$($AnsiReset)"
+    Write-Output ""
+    Write-Output " $($ColorSettings['meta'])$BasePath$($AnsiReset)"
 }
 
 # 8. Process Top-Level Items and Start Recursion (Tree View)
@@ -1250,9 +1279,9 @@ $rootFolderName = Split-Path -Path $BasePath -Leaf
 if ($slash) {
     $rootFolderName += "/"
 }
-Write-Host ""
-Write-Host "$($ColorSettings['group'])$rootFolderName$($AnsiReset)"
-# Write-Host "$($ColorSettings['line'])│   " Add this line if you want more space between the root and the first item
+Write-Output ""
+Write-Output "$($ColorSettings['group'])$rootFolderName$($AnsiReset)"
+# Write-Output "$($ColorSettings['line'])│   " Add this line if you want more space between the root and the first item
 
 Write-Verbose "Starting tree display. MaxDepth = $MaxDepth. Processing $($topLevelContent.Count) top-level groups or items in \$topLevelContent."
 # $topLevelContent now contains either sorted groups or sorted items
@@ -1279,19 +1308,57 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
         # Only display the group if it has visible children
         if ($displayableItemsInGroup.Count -gt 0) {
             # Display Group Header (Using original group count)
-            $groupPrefix = if ($isLastContentItem) { "└── " } else { "├── " }
+            $groupPrefix = if ($isLastContentItem) { "╰── " } else { "├── " }
             $coloredGroupPrefix = "$($ColorSettings['line'])$groupPrefix$AnsiReset"
-            Write-Host "$coloredGroupPrefix$($ColorSettings['group'])$($group.Name)$($AnsiReset) ($($group.Count))"
+            Write-Output "$coloredGroupPrefix$($ColorSettings['group'])$($group.Name)$($AnsiReset) ($($group.Count))"
 
-            # Process Items WITHIN the Group
+             # Process Items WITHIN the Group
             $parsedGroupSortArgs = ConvertTo-SortArgument -InputSortProperty $SortProperty
-            $needsSizeDataForGroup = $ShowSize.IsPresent -or ($parsedGroupSortArgs | Where-Object { $_ -is [hashtable] -and $_.Expression -eq 'CalculatedSize' })
-            $itemsToProcessInGroup = @()
-            if ($needsSizeDataForGroup) {
-                $itemsToProcessInGroup = $displayableItemsInGroup | Select-Object -Property *, @{ Name='CalculatedSize'; Expression={ if ($_.PSObject.Properties['CalculatedSize']) { return $_.CalculatedSize }; $itemSize = [long]-1; try { if($_.PSIsContainer){ $itemSize = Get-FolderSizeBytesRobo -LiteralPath $_.FullName -ShowHidden ($All.IsPresent) } else { $itemSize = $_.Length } } catch { Write-Verbose "Err calc size $($_.FullName): $($_.Exception.Message)"}; return $itemSize }}
-            } else {
-                $itemsToProcessInGroup = $displayableItemsInGroup
+
+            # Determine if size is needed AND if it likely hasn't been calculated yet
+            $needsSizeCalculationWithinGroup = $false
+            if ($ShowSize.IsPresent -or ($parsedGroupSortArgs | Where-Object { $_ -is [hashtable] -and $_.Expression -eq 'CalculatedSize' })) {
+                # Check if the first item *already* has the property. If so, assume they all do.
+                # Added error check for empty group
+                if ($displayableItemsInGroup.Count -gt 0 -and -not $displayableItemsInGroup[0].PSObject.Properties['CalculatedSize']) {
+                    $needsSizeCalculationWithinGroup = $true
+                } elseif ($displayableItemsInGroup.Count -eq 0) {
+                    # Handle empty group case if necessary, though the outer loop might prevent this
+                    Write-Verbose "Group is empty, no size calculation needed here."
+                } else {
+                    Write-Verbose "Size property seems to already exist, skipping calculation within group."
+                }
             }
+
+            # Start by assigning directly. This will be overwritten if calculation is needed.
+            $itemsToProcessInGroup = $displayableItemsInGroup
+
+            # Conditionally run the Select-Object to add the property ONLY if needed
+            if ($needsSizeCalculationWithinGroup) {
+                Write-Verbose "Calculating size within group processing..."
+                $itemsToProcessInGroup = $displayableItemsInGroup | Select-Object -Property *, @{
+                    Name       = 'CalculatedSize'
+                    Expression = {
+                        # Original calculation logic here...
+                        $itemSize = [long]-1
+                        try {
+                            if ($_.PSIsContainer) {
+                                # Make sure $All variable is accessible or passed correctly if needed
+                                $itemSize = Get-FolderSizeBytesRobo -LiteralPath $_.FullName -ShowHidden ($All -and $All.IsPresent) # Safer check for $All
+                            } else {
+                                $itemSize = $_.Length
+                            }
+                        } catch {
+                            Write-Verbose "Err calc size $($_.FullName): $($_.Exception.Message)"
+                        }
+                        return $itemSize
+                    }
+                }
+            } else {
+                Write-Verbose "Skipping size calculation within group processing (already exists or not needed)."
+                # $itemsToProcessInGroup already equals $displayableItemsInGroup
+            }
+
             $sortedItemsInGroup = $itemsToProcessInGroup | Sort-Object -Property $parsedGroupSortArgs
 
             # Loop through sorted items to display in the group
@@ -1303,7 +1370,7 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
 
                 $itemIndentPrefix = if ($isLastContentItem) { "    " } else { "│   " }
                 $coloredItemIndentPrefix = "$($ColorSettings['line'])$itemIndentPrefix$AnsiReset"
-                $itemPrefix = if ($isLastItemInGroup) { "└── " } else { "├── " }
+                $itemPrefix = if ($isLastItemInGroup) { "╰── " } else { "├── " }
                 $coloredItemPrefix = "$($ColorSettings['line'])$itemPrefix$AnsiReset"
 
                 Write-Verbose "    Prefixes: IndentPrefix='$itemIndentPrefix', ItemPrefix='$itemPrefix'" # Debug Prefixes
@@ -1341,7 +1408,7 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
                     $folderCountPart = ""; if ($ShowFolderFileCount.IsPresent) { $countParams = @{ LiteralPath = $item.FullName; ErrorAction = 'SilentlyContinue' }; if ($All.IsPresent) { $countParams.Force = $true }; $filesCount = (Get-ChildItem @countParams -File).Count; $dirsCount = (Get-ChildItem @countParams -Directory).Count; $folderCountPart = " $($ColorSettings['meta'])[$($filesCount)/$($dirsCount) | F/D]$AnsiReset" }
                     $folderSizePart = ""; if ($ShowSize.IsPresent) { try { $folderSize = if ($item.PSObject.Properties['CalculatedSize']) { $item.CalculatedSize } else { Get-FolderSizeBytesRobo -LiteralPath $item.FullName -ShowHidden ($All.IsPresent) }; if ($null -eq $folderSize) { $folderSize = 0 }; $formattedFolderSize = Format-Bytes $folderSize -Concise; $sizeColor = if ($folderSize -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['meta'] }; $folderSizePart = " $sizeColor$formattedFolderSize$AnsiReset" } catch { Write-Verbose "Size err: $($_.Exception.Message)" } }
                     $metaDataPart = ""; if ($ShowMetaData.IsPresent) { $dateStr = $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); $attrStr = Format-FileAttributes $item.Attributes; $metaDataPart = " $($ColorSettings['meta'])[$dateStr]"; if (-not [string]::IsNullOrEmpty($attrStr)) { $metaDataPart += " [$attrStr]" }; $metaDataPart += "$AnsiReset" }
-                    Write-Host "$($coloredItemIndentPrefix)$($coloredItemPrefix)$indexPart$namePart$folderCountPart$folderSizePart$metaDataPart"
+                    Write-Output "$($coloredItemIndentPrefix)$($coloredItemPrefix)$indexPart$namePart$folderCountPart$folderSizePart$metaDataPart"
 
                     if ($MaxDepth -ge 1) {
                         $childIndentPrefixInternal = if ($isLastItemInGroup) { "    " } else { "│   " }
@@ -1367,7 +1434,7 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
                         $namePart = "$($ColorSettings['file'])$($item.Name)$AnsiReset"
                         $sizePart = ""; if ($ShowSize.IsPresent) { $formattedSize = Format-Bytes $item.Length -Concise; $sizeColor = if ($item.Length -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['meta'] }; $sizePart = " $sizeColor$formattedSize$AnsiReset" }
                         $metaDataPart = ""; if ($ShowMetaData.IsPresent) { $dateStr = $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); $attrStr = Format-FileAttributes $item.Attributes; $metaDataPart = " $($ColorSettings['meta'])[$dateStr]"; if (-not [string]::IsNullOrEmpty($attrStr)) { $metaDataPart += " [$attrStr]" }; $metaDataPart += "$AnsiReset" }
-                        Write-Host "$($coloredItemIndentPrefix)$($coloredItemPrefix)$indexPart$namePart$sizePart$metaDataPart"
+                        Write-Output "$($coloredItemIndentPrefix)$($coloredItemPrefix)$indexPart$namePart$sizePart$metaDataPart"
                     }
                 }
             } # End inner loop for items within group
@@ -1388,7 +1455,7 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
         $shouldDisplayItem = (-not $DirectoryOnly.IsPresent -or $item.PSIsContainer)
         if ($shouldDisplayItem) {
             # Prefix calculation
-            $prefix = if ($isLastItem) { "└── " } else { "├── " }
+            $prefix = if ($isLastItem) { "╰── " } else { "├── " } #root tree ├── or ╰──
             $coloredPrefix = "$($ColorSettings['line'])$prefix$AnsiReset"
 
             # --- Index Logic ---
@@ -1420,15 +1487,61 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
             # --- Original Display Logic ---
             if ($item.PSIsContainer) {
                 $Script:displayedFolders++
+            
+                # Folder suffix formatting
                 $folderSuffix = if ($slash -and ($MaxDepth -ge 1)) { "/" } else { "" }
-                $namePart = "$($ColorSettings['folderM'])$($item.Name)$folderSuffix$($AnsiReset)" # folderM color
-                $folderCountPart = ""; if ($ShowFolderFileCount.IsPresent) { $countParams = @{ LiteralPath = $item.FullName; ErrorAction = 'SilentlyContinue' }; if ($All.IsPresent) { $countParams.Force = $true }; $filesCount = (Get-ChildItem @countParams -File).Count; $dirsCount = (Get-ChildItem @countParams -Directory).Count; $folderCountPart = " $($ColorSettings['meta'])[$($filesCount)/$($dirsCount) | F/D]$AnsiReset" }
-                $folderSizePart = ""; if ($ShowSize.IsPresent) { try { $folderSize = if ($item.PSObject.Properties['CalculatedSize']) { $item.CalculatedSize } else { Get-FolderSizeBytesRobo -LiteralPath $item.FullName -ShowHidden ($All.IsPresent) }; if ($null -eq $folderSize) { $folderSize = 0 }; $formattedFolderSize = Format-Bytes $folderSize -Concise; $sizeColor = if ($folderSize -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['meta'] }; $folderSizePart = " $sizeColor$formattedFolderSize$AnsiReset" } catch { Write-Verbose "Size err: $($_.Exception.Message)" } }
-                $metaDataPart = ""; if ($ShowMetaData.IsPresent) { $dateStr = $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); $attrStr = Format-FileAttributes $item.Attributes; $metaDataPart = " $($ColorSettings['meta'])[$dateStr]"; if (-not [string]::IsNullOrEmpty($attrStr)) { $metaDataPart += " [$attrStr]" }; $metaDataPart += "$AnsiReset" }
-                Write-Host "$coloredPrefix$indexPart$namePart$folderCountPart$folderSizePart$metaDataPart"
+                $namePart = "$($ColorSettings['folderM'])$($item.Name)$folderSuffix$($AnsiReset)"
+            
+                # Folder count display logic
+                $folderCountPart = ""
+                if ($ShowFolderFileCount.IsPresent) {
+                    $countParams = @{
+                        LiteralPath = $item.FullName
+                        ErrorAction = 'SilentlyContinue'
+                    }
+                    if ($All.IsPresent) { $countParams.Force = $true }
+                    $filesCount = (Get-ChildItem @countParams -File).Count
+                    $dirsCount = (Get-ChildItem @countParams -Directory).Count
+                    $folderCountPart = " $($ColorSettings['meta'])[$($filesCount)/$($dirsCount) | F/D]$AnsiReset"
+                }
+            
+                # Folder size display logic
+                $folderSizePart = ""
+                if ($ShowSize.IsPresent) {
+                    try {
+                        $folderSize = if ($item.PSObject.Properties['CalculatedSize']) {
+                            $item.CalculatedSize
+                        } else {
+                            Get-FolderSizeBytesRobo -LiteralPath $item.FullName -ShowHidden ($All.IsPresent)
+                        }
+                        if ($null -eq $folderSize) { $folderSize = 0 }
+                        $formattedFolderSize = Format-Bytes $folderSize -Concise
+                        $sizeColor = if ($folderSize -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['meta'] }
+                        $folderSizePart = " $sizeColor$formattedFolderSize$AnsiReset"
+                    }
+                    catch {
+                        Write-Verbose "Size err: $($_.Exception.Message)"
+                    }
+                }
+            
+                # Metadata display logic
+                $metaDataPart = ""
+                if ($ShowMetaData.IsPresent) {
+                    $dateStr = $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm')
+                    $attrStr = Format-FileAttributes $item.Attributes
+                    $metaDataPart = " $($ColorSettings['meta'])[$dateStr]"
+                    if (-not [string]::IsNullOrEmpty($attrStr)) {
+                        $metaDataPart += " [$attrStr]"
+                    }
+                    $metaDataPart += "$AnsiReset"
+                }
+            
+                # Final output assembly
+                Write-Output "$coloredPrefix$indexPart$namePart$folderCountPart$folderSizePart$metaDataPart"
+            
 
                 if ($MaxDepth -ge 1) {
-                    $childIndentPrefix = if ($isLastItem) { "    " } else { "│   " }
+                    $childIndentPrefix = if ($isLastItem) { "    " } else { "│   " } #root tree |
                     $coloredChildIndentPrefix = "$($ColorSettings['line'])$childIndentPrefix$AnsiReset"
                     $childIndent = $coloredChildIndentPrefix
 
@@ -1451,7 +1564,7 @@ for ($i = 0; $i -lt $topLevelContent.Count; $i++) {
                     $namePart = "$($ColorSettings['file'])$($item.Name)$AnsiReset"
                     $sizePart = ""; if ($ShowSize.IsPresent) { $formattedSize = Format-Bytes $item.Length -Concise; $sizeColor = if ($item.Length -ge 1GB) { "$([char]0x1b)[1;37m" } else { $ColorSettings['meta'] }; $sizePart = " $sizeColor$formattedSize$AnsiReset" }
                     $metaDataPart = ""; if ($ShowMetaData.IsPresent) { $dateStr = $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm'); $attrStr = Format-FileAttributes $item.Attributes; $metaDataPart = " $($ColorSettings['meta'])[$dateStr]"; if (-not [string]::IsNullOrEmpty($attrStr)) { $metaDataPart += " [$attrStr]" }; $metaDataPart += "$AnsiReset" }
-                    Write-Host "$coloredPrefix$indexPart$namePart$sizePart$metaDataPart"
+                    Write-Output "$coloredPrefix$indexPart$namePart$sizePart$metaDataPart"
                 }
             }
         } # End if ($shouldDisplayItem)
@@ -1461,7 +1574,7 @@ Write-Verbose "Tree display finished. Displayed Folders: $Script:displayedFolder
 
 # 9. Calculate and Display Bottom Info (CONDITIONAL on -n)
 if ($ShowPathInfo.IsPresent) {
-    Write-Host ""
+    Write-Output ""
     try {
         # Calculate Total Stats
         $gciTotalStatsParams = @{ LiteralPath = $BasePath; Recurse = $true; ErrorAction = 'SilentlyContinue' }
@@ -1501,7 +1614,7 @@ if ($ShowPathInfo.IsPresent) {
     }
 }
 if ($MaxDepth -eq 0 -and (-not $ShowPathInfo.IsPresent)) {
-    Write-Host ""
+    Write-Output ""
 }
 if ($Script:IndexConflictWarnings.Count -gt 0) {
     foreach ($warning in $Script:IndexConflictWarnings) {
