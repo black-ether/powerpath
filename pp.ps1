@@ -1516,73 +1516,125 @@ switch ($Command.ToLower()) {
             $nameToRemove = $mappingToRemove.CustomName
             Write-Debug "Details identified for removal: Path='$pathToRemove', CustomName='$nameToRemove' from File='$targetDataFile'"
     
-            # --- Read, Filter, and Save the specific Target File ---
+            # --- Read, Filter, Re-index (if needed), and Save the specific Target File Conditionally ---
             try {
                 # Read the current content ONLY from the specific target file
                 $targetFileContent = @() # Default to empty array
                 if (Test-Path $targetDataFile -PathType Leaf) {
                     try {
-                        # Use temporary variable for import result check
                         $importedData = Import-Csv -Path $targetDataFile -ErrorAction Stop
-                        if ($null -ne $importedData) {
-                            $targetFileContent = @($importedData) # Ensure result is array
-                        }
-                        # If $importedData is $null (e.g., empty file or just headers), $targetFileContent remains @()
+                        if ($null -ne $importedData) { $targetFileContent = @($importedData) }
                     } catch {
-                        Write-Error "Failed to read or parse the target file '$targetDataFile'. Error: $($_.Exception.Message)"
+                        Write-Error "Remove: Failed to read or parse target file '$targetDataFile'. Error: $($_.Exception.Message)"
                         break # Exit if file cannot be read/parsed
                     }
                 } else {
-                     Write-Warning "Target file '$targetDataFile' not found or is not a file. Assuming empty for save operation."
+                    Write-Warning "Remove: Target file '$targetDataFile' not found or is not a file. Assuming empty."
+                    # If file doesn't exist, content remains empty, save logic below will effectively clear/create empty.
                 }
-    
+
                 # Filter the content read *FROM THE FILE*, excluding the row where Path AND CustomName match
                 $contentToSave = $targetFileContent | Where-Object { -not ($_.Path -eq $pathToRemove -and $_.CustomName -eq $nameToRemove) }
-    
-                Write-Debug "Saving $($contentToSave.Count) file-specific items back to $targetDataFile."
-    
-                # Manually create CSV content from the filtered FILE-SPECIFIC data
-                $csvContent = @('"Path","CustomName"') # Header
-                # Only select Path/CustomName from the filtered content for saving
-                $csvContent += $contentToSave | Select-Object -Property Path, CustomName | ForEach-Object {
-                    $escapedPath = $_.Path -replace '"','""'
-                    $escapedName = $_.CustomName -replace '"','""'
-                    '"{0}","{1}"' -f $escapedPath, $escapedName
+
+                # --- Now, prepare and save based on type ---
+
+                # Local variable for re-indexed data, needed ONLY if saving paths AND updating path vars/map later
+                $reindexedContentToSave = $null
+
+                # Prepare content for Set-Content based on type
+                $csvContent = [System.Collections.Generic.List[string]]::new()
+
+                if ($removalType -eq 'powerpath') {
+                    # --- Re-index and Format for PATH file (Index, Path, CustomName) ---
+                    $reindexedContentToSave = [System.Collections.Generic.List[object]]::new()
+                    $currentIndex = 1
+                    foreach ($item in $contentToSave) { # Use $contentToSave (filtered items)
+                        $props = @{ Index = $currentIndex; Path = $item.Path; CustomName = $item.CustomName }
+                        $reindexedContentToSave.Add([PSCustomObject]$props)
+                        $currentIndex++
+                    }
+                    Write-Debug "Remove: Saving $($reindexedContentToSave.Count) re-indexed path items back to $targetDataFile."
+
+                    $csvContent.Add('"Index","Path","CustomName"') # Header includes Index
+                    $reindexedContentToSave | ForEach-Object {
+                        $escapedPath = if ($null -ne $_.Path) { $_.Path -replace '"','""' } else { '' }
+                        $escapedName = if ($null -ne $_.CustomName) { $_.CustomName -replace '"','""' } else { '' }
+                        $csvContent.Add(('"{0}","{1}","{2}"' -f $_.Index, $escapedPath, $escapedName)) # Format includes Index
+                    }
+
+                } elseif ($removalType -eq 'powerpath_commands') {
+                    # --- Format for COMMAND file (Path, CustomName) ---
+                    Write-Debug "Remove: Saving $($contentToSave.Count) command items back to $targetDataFile."
+                    $csvContent.Add('"Path","CustomName"') # Header is only Path, CustomName
+                    # Use $contentToSave directly, selecting only needed properties
+                    $contentToSave | Select-Object -Property Path, CustomName | ForEach-Object {
+                        $escapedPath = if ($null -ne $_.Path) { $_.Path -replace '"','""' } else { '' }
+                        $escapedName = if ($null -ne $_.CustomName) { $_.CustomName -replace '"','""' } else { '' }
+                        $csvContent.Add(('"{0}","{1}"' -f $escapedPath, $escapedName)) # Format excludes Index
+                    }
+                    # NOTE: $reindexedContentToSave remains $null in this branch
+
+                } else {
+                    Write-Error "Remove: Cannot determine save format for unknown type '$removalType'."
+                    break # Exit if type is somehow invalid
                 }
-    
+
                 # Write the content array to the file, overwriting completely
-                $csvContent | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
-    
-            } catch {
-                 # Catch errors from Test-Path, Import-Csv, Set-Content etc.
-                 Write-Error "Failed during file processing or saving for '$targetDataFile'. Error: $($_.Exception.Message)"
-                 break
-            }
-
-            # --- Cache Invalidation ---
-            # Determine group key based on the file that was modified
-            $groupNameForInvalidation = if ($targetDataFile -ne $dataFile) {
-                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_'
-            } else { 'default' }
-            if ($global:PowerPathSizeCache.ContainsKey($groupNameForInvalidation)) {
-                Write-Debug "Invalidating size cache for group '$groupNameForInvalidation' due to remove operation."
-                $global:PowerPathSizeCache.Remove($groupNameForInvalidation)
-            }
-            # --- End Cache Invalidation ---
-            # Update variables for all mappings (regardless of group)
-            foreach ($mapping in $reindexedMappings) {
-                $varInfo = Get-PowerPathVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
-                $mappingObj = [PSCustomObject]@{
-                    Path = $mapping.Path
-                    VariableInfo = $varInfo
+                if ($csvContent.Count -gt 0) { # Check if there's anything to write (at least a header)
+                    $csvContent | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
+                } else {
+                    # Handle case where list might be empty AND type was unknown? Should have header.
+                    Write-Warning "No CSV content generated for $targetDataFile. Ensuring file is empty."
+                    Clear-Content -Path $targetDataFile -ErrorAction SilentlyContinue
                 }
-                Set-PowerPathGlobalVariable -Mapping $mappingObj
-            }
+                # --- End Re-index and Conditional Save ---
 
-            # Only update $global:powerpathMappings for default storage
-            if (-not $PSBoundParameters.ContainsKey('Group')) {
-                $global:powerpathMappings = $reindexedMappings
+            # This catch handles errors from the file read/filter/reindex/save process
+            } catch {
+                Write-Error "Remove: Failed during file processing or saving for '$targetDataFile'. Error: $($_.Exception.Message)"
+                break
             }
+            # --- END OF REPLACEMENT BLOCK ---
+
+
+              # --- Post-Save Actions (Cache Invalidation, Variable Updates) ---
+            if ($removalType -eq 'powerpath') {
+                # --- Cache Invalidation --- (Assuming $dataFile is defined)
+                if (-not (Test-Path variable:dataFile)) { Write-Warning "Variable 'dataFile' needed for cache invalidation not found." }
+                $groupNameForInvalidation = if ($targetDataFile -ne $dataFile) { [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_' } else { 'default' }
+                if ($global:PowerPathSizeCache -is [System.Collections.IDictionary] -and $global:PowerPathSizeCache.ContainsKey($groupNameForInvalidation)) {
+                    Write-Debug "Invalidating size cache for group '$groupNameForInvalidation' due to remove operation."
+                    $global:PowerPathSizeCache.Remove($groupNameForInvalidation)
+                }
+                # --- End Cache Invalidation ---
+
+                # --- Update Path Variables ---
+                # This ensures remaining variables reflect correct indices after removal
+                Write-Debug "Updating path variables after remove using re-indexed data..."
+                if ($null -ne $reindexedContentToSave) { # Use the list re-indexed during the save step
+                    foreach ($mapping in $reindexedContentToSave) { # <-- Use $reindexedContentToSave
+                        $varInfo = Get-PowerPathVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
+                        $mappingObj = [PSCustomObject]@{ Path = $mapping.Path; VariableInfo = $varInfo }
+                        Set-PowerPathGlobalVariable -Mapping $mappingObj # Update/Create variables
+                    }
+                } else { Write-Warning "Remove: Re-indexed content for variable update was null (This shouldn't happen for paths)." }
+                # --- End Update Path Variables ---
+
+                # --- Update Global Map Cache ---
+                # Update $global:powerpathMappings only if it was the default list being modified
+                if (($null -ne $dataFile) -and ($targetDataFile -eq $dataFile)) {
+                    if ($null -ne $reindexedContentToSave){
+                        $global:powerpathMappings = $reindexedContentToSave # <-- Use $reindexedContentToSave
+                        Write-Debug "Updated global:powerpathMappings for default list."
+                    } else { Write-Warning "Remove: Re-indexed content for global map update was null."}
+                }
+                # --- End Update Global Map Cache ---
+
+            } elseif ($removalType -eq 'powerpath_commands') {
+                # No specific post-save actions needed for command removal besides removing the old variable (done earlier)
+                Write-Debug "No post-save variable actions required for command removal."
+            }
+            # --- End Post-Save Actions ---
 
             $groupName = if ($targetDataFile -ne $dataFile) { 
                 [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_','' 
