@@ -1047,14 +1047,11 @@ switch ($Command.ToLower()) {
     } else {
         Write-Warning "Unrecognized parameter set for 'Add' command: $($PSCmdlet.ParameterSetName)"
     }break
-    } # End 'add' case
+    } 
     'list' {
         if ($ListCommands) {
-            # --- Command Listing Logic ---
-        Write-Host "`n--- Listing Saved Commands ---" -ForegroundColor Cyan
 
-        # vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
-        # --- INSERT THIS ENTIRE BLOCK (from Step 2) ---
+
         # This block determines WHICH files to process and puts them in $filesToProcess
 
         [System.Collections.Generic.List[System.IO.FileInfo]]$filesToProcess = @() # Use a list to hold FileInfo objects
@@ -1105,7 +1102,7 @@ switch ($Command.ToLower()) {
             Write-Debug "Found $($filesToProcess.Count) potential command files."
         }
            
-            # --- main processing logic ---
+            # --- main command processing logic ---
         # 3. Process data for display AND global storage
         $processedCommandData = [System.Collections.Generic.List[object]]::new()
         $currentIndex = 1
@@ -1190,21 +1187,72 @@ switch ($Command.ToLower()) {
         Write-Debug "Stored $($processedCommandData.Count) commands from $($processedFilePaths.Count) file(s) in global:LastListedPaths"
         Write-Debug "Processed source file(s): $($global:PowerPathLastListedSourceFile)"
 
-        # 4. Format and Display Commands (This section remains unchanged)
-        # Note: The display formatting does NOT show the SourceFile, only Index, Name, Content
-        Write-Host " Index  Name                  Command Content" # Adjusted spacing slightly
-        Write-Host " -----  --------------------  ----------------------------------"
-        foreach ($commandRow in $processedCommandData) {
-             $indexStr = $commandRow.Index.ToString().PadLeft(6)
-             $nameStr = ($commandRow.CustomName).PadRight(20)
-             $contentStr = $commandRow.Path
-             # Simple truncation for display if too long
-             if ($contentStr.Length -gt 60) { $contentStr = $contentStr.Substring(0, 57) + "..." }
+        # 4. Format and Display Commands
+            # --- Command Listing Logic ---
+            Write-Host "`n--- Saved Commands ---" -ForegroundColor Cyan
+            Write-Host ""
+        # Define approximate column widths for formatting
+        $indexWidth = 6
+        $nameWidth = 20
+        $listWidth = 15  # Adjust width for the new List column as needed
+        $contentDisplayWidth = 50 # Adjust remaining width for Command Content display
 
-             Write-Host "$indexStr $nameStr $contentStr"
+        # Create header strings using calculated padding
+        $headerLine1 = "{0} {1} {2} {3}" -f `
+            "Index".PadRight($indexWidth), `
+            "Name".PadRight($nameWidth), `
+            "List".PadRight($listWidth), `
+            "Command Content"
+        $headerLine2 = "{0} {1} {2} {3}" -f `
+            "".PadRight($indexWidth, '-'), `
+            "".PadRight($nameWidth, '-'), `
+            "".PadRight($listWidth, '-'), `
+            "".PadRight($contentDisplayWidth, '-') # Use content display width for dashes
+
+        Write-Host $headerLine1
+        Write-Host $headerLine2
+        
+        # Loop through the processed command data
+        foreach ($commandRow in $processedCommandData) {
+
+            # --- Calculate List Name from SourceFile ---
+            $listName = '(Error)' # Default value in case SourceFile is missing/invalid
+            if ($commandRow.PSObject.Properties.Match('SourceFile').Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($commandRow.SourceFile)) {
+                $fileName = [System.IO.Path]::GetFileNameWithoutExtension($commandRow.SourceFile)
+
+                # Check for default file name (handle future rename)
+                if ($fileName -eq 'pp_commands' -or $fileName -eq 'MasterCommands') {
+                     $listName = 'MasterCommands'
+                }
+                # Check for grouped file name pattern
+                elseif ($fileName -match '^pp_commands_(.+)$') {
+                     $listName = $Matches[1] # Use the captured group name
+                } else {
+                     # Handle unexpected file names, maybe just show the raw filename?
+                     $listName = $fileName # Fallback to filename if pattern doesn't match
+                     Write-Debug "Could not determine list name from unexpected filename pattern: $fileName"
+                }
+            }
+            # --- End Calculate List Name ---
+
+            # Format existing columns
+            $indexStr = $commandRow.Index.ToString().PadLeft($indexWidth)
+            $nameStr = $commandRow.CustomName.PadRight($nameWidth)
+            $contentStr = $commandRow.Path
+
+            # Format the NEW List column
+            $listNameStr = $listName.PadRight($listWidth)
+
+            # Simple truncation for Command Content display
+            if ($contentStr.Length -gt $contentDisplayWidth) {
+                 $contentStr = $contentStr.Substring(0, $contentDisplayWidth - 2) + "..."
+            }
+
+            # Output the row INCLUDING the new $listNameStr
+            Write-Host "$indexStr $nameStr $listNameStr $contentStr"
         }
         Write-Host "" # Footer Space
-        # --- end main processing logic ---
+        # --- end main command processing logic ---
 
     
         } else {
