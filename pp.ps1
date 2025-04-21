@@ -81,6 +81,10 @@ param(
      [Alias('gva')]
      [switch]$GlobalVariableAccess,
 
+     [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')]
+     [Alias('i')]
+     [switch]$RunTimeIteration,
+
     # --- Help Switch Parameter ---
     [Parameter(Mandatory = $true, ParameterSetName = 'HelpSwitch')]
     [Alias('h')]
@@ -93,6 +97,19 @@ param(
 $helpModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\help'
 $helpModulePath = Join-Path -Path $helpModuleDir -ChildPath 'PP.Help.psm1'
 Import-Module -Name $helpModulePath -Force
+
+# --- Import Execution Module ---
+$executionModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\PowerPath' # New Directory
+$executionModulePath = Join-Path -Path $executionModuleDir -ChildPath 'PP.Execution.psm1' # New File
+try {
+    # Import using user's pattern (-Force) + recommended scope (-Scope Global)
+    Import-Module -Name $executionModulePath -Force -Scope Global -ErrorAction Stop
+    Write-Verbose "Successfully imported PP.Execution module."
+} catch {
+    Write-Error "FATAL: Failed to import essential module '$executionModulePath'. Cannot continue. Error: $($_.Exception.Message)"
+    # return # or exit
+}
+# --- End Import Execution Module ---
 
 # --- 1. Handle Help Switch FIRST ---
 if ($PSCmdlet.ParameterSetName -eq 'HelpSwitch') {
@@ -125,7 +142,7 @@ $loaderScriptPath = Join-Path -Path $storageDir -ChildPath "pp_loader.ps1"
 # --- Command Data Storage ---
 $commandDataDir = Join-Path -Path $storageDir -ChildPath 'data\commands' # Note: Using '\' for Join-Path compatibility
 $defaultCommandFile = Join-Path -Path $commandDataDir -ChildPath "pp_commands.csv"
-
+$script:StopPPRun = $false
 
 # --- Configuration Loading ---
 $configFileName = "pp_settings.json"
@@ -798,101 +815,6 @@ function Format-PowerPathListRow {
             }
     }
 }
-function Invoke-CommandTracked {
-    
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory=$true)]
-        [ValidateNotNull()]
-        [PSCustomObject]$CommandInfo,
-        [Parameter(Mandatory=$false)]
-        [bool]$CaptureOutput = $true
-    )
-
-    $result = $CommandInfo | Select-Object *
-
-    $result | Add-Member -MemberType NoteProperty -Name Status -Value 'Failure' -Force 
-    $result | Add-Member -MemberType NoteProperty -Name StartTime -Value $null -Force
-    $result | Add-Member -MemberType NoteProperty -Name EndTime -Value $null -Force
-    $result | Add-Member -MemberType NoteProperty -Name Duration -Value $null -Force
-    $result | Add-Member -MemberType NoteProperty -Name Output -Value $null -Force
-    $result | Add-Member -MemberType NoteProperty -Name ErrorRecord -Value $null -Force
-    # Ensure RuntimeIndex exists, defaulting to 1 if not provided by caller
-    if (-not $result.PSObject.Properties.Name.Contains('RuntimeIndex')) {
-        $result | Add-Member -MemberType NoteProperty -Name RuntimeIndex -Value 1 -Force
-    }
-
-
-    # Prepare for execution
-    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-    $result.StartTime = Get-Date
-    $capturedOutput = if ($CaptureOutput) { @() } else { $null }
-    $powershellError = $null
-
-    try {
-        if ([string]::IsNullOrWhiteSpace($result.CommandString)) {
-            throw "CommandString cannot be null or empty."
-        }
-
-        $scriptBlock = [ScriptBlock]::Create($result.CommandString)
-
-        $Error.Clear()
-
-        Write-Verbose "Executing: $($result.CommandString)"
-
-        if ($CaptureOutput) {
-            $capturedOutput = & $scriptBlock 2>&1
-        } else {
-            & $scriptBlock 2>&1 | Out-Null
-        }
-
-        # Capture any errors that occurred during execution ($Error gets populated automatically)
-        $powershellError = @($Error) # Make a copy
-
-        # --- Status Determination ---
-        if ($? -and $powershellError.Count -eq 0) {
-            $result.Status = 'Success'
-            Write-Verbose "Command Success (Index: $($result.OriginalIndex))"
-        } else {
-            $result.Status = 'Failure' 
-            if ($powershellError.Count -gt 0) {
-                 # Prioritize terminating errors if available, otherwise take the first error
-                 $result.ErrorRecord = $powershellError | Where-Object { $_.Exception -ne $null } | Select-Object -First 1
-                 if($null -eq $result.ErrorRecord) {
-                    $result.ErrorRecord = $powershellError[0]
-                 }
-                 Write-Verbose "Command Failure (Index: $($result.OriginalIndex)). Error: $($result.ErrorRecord.Exception.Message)"
-            } else {
-                 # Should be rare if $? is $false, but capture a generic error if $Error was empty
-                 $result.ErrorRecord = [System.Management.Automation.ErrorRecord]::new(
-                        [System.Exception]::new("Command failed (`$?=false`) but `$Error was empty."),
-                        "CommandImplicitFailure",
-                        [System.Management.Automation.ErrorCategory]::NotSpecified,
-                        $result.CommandString
-                    )
-                 Write-Verbose "Command Failure (Index: $($result.OriginalIndex)). `$?=false` but `$Error was empty."
-            }
-        }
-
-    } catch {
-        # Catch errors from [ScriptBlock]::Create, parameter validation, or other unexpected issues
-        Write-Verbose "Caught Exception during execution attempt (Index: $($result.OriginalIndex)). Error: $($_.Exception.Message)"
-        $result.Status = 'Failure'
-        if ($null -eq $result.ErrorRecord) {
-             $result.ErrorRecord = $_
-        }
-    } finally {
-        $stopwatch.Stop()
-        $result.EndTime = Get-Date
-        $result.Duration = $stopwatch.Elapsed
-        if ($CaptureOutput) {
-            $result.Output = $capturedOutput
-        }
-    }
-
-    return $result
-}
-
 
 switch ($Command.ToLower()) {
     'add' {
@@ -949,13 +871,43 @@ switch ($Command.ToLower()) {
                 Write-Verbose "Command file '$targetCommandFile' not found, creating with headers."
                 # Ensure directory exists (already done by Step 2 check, but safe)
                 if (-not (Test-Path $commandDataDir)) { New-Item -Path $commandDataDir -ItemType Directory -Force | Out-Null }
-                # Create file with headers by exporting the first record without -Append
                 @($commandRecord) | Export-Csv -Path $targetCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
             } else {
                 # File exists, append the new record
-                # TODO: Add duplicate name check? For now, just append.
-                Write-Verbose "Appending command '$($commandRecord.CustomName)' to '$targetCommandFile'."
-                $commandRecord | Export-Csv -Path $targetCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Append -Force -ErrorAction Stop
+                Write-Verbose "Command file '$targetCommandFile' exists. Checking for existing command '$($commandRecord.CustomName)'..."
+                $wasOverwrite = $false # Flag to track if we overwrote
+                try {
+                    # Import existing data
+                    $existingData = Import-Csv -Path $targetCommandFile -ErrorAction Stop
+            
+                    # Find if the CustomName already exists (case-insensitive)
+                    $foundIndex = -1
+                    for ($i = 0; $i -lt $existingData.Count; $i++) {
+                        if ($existingData[$i].CustomName -eq $commandRecord.CustomName) {
+                            $foundIndex = $i
+                            break
+                        }
+                    }
+            
+                    if ($foundIndex -ge 0) {
+                        # --- Overwrite existing entry ---
+                        Write-Verbose "Found existing command '$($commandRecord.CustomName)' at index $foundIndex. Overwriting."
+                        $existingData[$foundIndex].Path = $commandRecord.Path
+            
+                        # Write the entire modified data back, overwriting the file
+                        $existingData | Export-Csv -Path $targetCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
+                        $wasOverwrite = $true
+                    } else {
+                        # --- Append new entry ---
+                        Write-Verbose "Command '$($commandRecord.CustomName)' not found. Appending."
+                        $commandRecord | Export-Csv -Path $targetCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Append -Force -ErrorAction Stop
+                        $wasOverwrite = $false
+                    }
+                } catch {
+                    # Catch errors during import/export specific to the update/append logic
+                    Write-Error "Failed to read or update command file '$targetCommandFile' when checking for duplicates. Error: $($_.Exception.Message)"
+                    throw $_
+                }
             }
 
             # 5. Output Confirmation Message for Saving
@@ -967,7 +919,9 @@ switch ($Command.ToLower()) {
             if (-not [string]::IsNullOrEmpty($userHome)) {
                $maskedFile = $targetCommandFile -replace [regex]::Escape($userHome), "~"
             }
-            Write-Host "Command '$commandVarName' saved$groupMsg (File: '$maskedFile')."
+            $actionVerb = if ($wasOverwrite) { "Overwritten" } else { "Saved" }
+            Write-Host "Command '$commandVarName' $actionVerb$groupMsg (File: '$maskedFile')."
+        
 
         } catch {
             Write-Error "Failed to save command '$commandVarName' to file '$targetCommandFile'. Error: $($_.Exception.Message)"
@@ -2249,70 +2203,81 @@ switch ($Command.ToLower()) {
         #     ExecutedInParallel = $false # Boolean: Whether it ran via ForEach-Object -Parallel
         # }
         # -------------------------------------------------------------
-        $allListNames = @()
-        $allCommandsForReport = @{} 
-        $failedIndicesByList = @{} 
 
-        # --- Logic to collect and flatten list names ---
+        $inputsToResolve = @()
         if ($PSBoundParameters.ContainsKey('CmdListName')) {
             foreach ($item in $CmdListName) {
-                $allListNames += $item -split ',' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+                $inputsToResolve += $item -split ',' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
             }
         }
         elseif ($RemainingArgs -and $RemainingArgs.Count -gt 0) {
-            # Fallback
-            Write-Warning "Using positional argument '$($RemainingArgs[0])' for command list name(s). Consider using the -cmd parameter."
-            $allListNames += $RemainingArgs[0] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+            Write-Warning "Using positional argument '$($RemainingArgs[0])' for command list name(s) or CSV path(s). Consider using the -cmd parameter."
+            $inputsToResolve += $RemainingArgs[0] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
         }
 
-        # Ensure we have names to process
-        if ($allListNames.Count -eq 0) {
-            Write-Error "Missing mandatory parameter/argument: List Name(s) for 'run' command. Use -cmd <name1>,<name2> or provide a name positionally."
+        if ($inputsToResolve.Count -eq 0) {
+            Write-Error "Missing mandatory parameter/argument: List Name(s) or CSV Path(s) for 'run' command. Use -cmd <name_or_path1>,<name_or_path2> or provide one positionally."
             return
         }
 
-        # Remove duplicates
-        $uniqueListNames = $allListNames | Select-Object -Unique
-        Write-Debug "Effective list names to process: $($uniqueListNames -join ', ')"
+        $csvFilesToProcess = [System.Collections.Generic.List[string]]::new()
+        $commandsFolder = Join-Path -Path $PSScriptRoot -ChildPath "data" | Join-Path -ChildPath "commands" # Define folder for resolving names
 
-        # --- Grand Total Initializations ---
-        $grandTotalListsProcessed = 0
-        $grandTotalCommandsSucceeded = 0
-        $grandTotalCommandsFailed = 0
-        $grandTotalCommandsSkipped = 0
-        $grandTotalExecutionTime = [timespan]::Zero
+        foreach ($item in ($inputsToResolve | Select-Object -Unique)) {
+            $resolvedPath = $null
+            $isDirectPath = $false
 
-        # --- TEMPORARY TEST FOR STEP 1: Create and view a sample Result Object ---
-        Write-Host "`n--- [TEMPORARY] Testing Result Object Definition ---" -ForegroundColor Yellow
-        $sampleResultObject = [PSCustomObject]@{
-            OriginalIndex      = 1
-            ListName           = 'SampleList'
-            CommandString      = 'Get-Process notepad'
-            CustomName         = 'Check Notepad Process'
-            Status             = 'Success' # Example status
-            StartTime          = (Get-Date).AddSeconds(-5) # Example time
-            EndTime            = Get-Date # Example time
-            Duration           = (Get-Date) - (Get-Date).AddSeconds(-5) # Example duration
-            Output             = @("Process 'notepad' found.", "Handles: 123") # Example output
-            ErrorRecord        = $null # Example: no error
-            ExecutedInParallel = $false # Example
+            # Check if $item is a direct path to an existing FILE first
+            if (Test-Path -LiteralPath $item -PathType Leaf -IsValid) {
+                 try {
+                     # If it exists as a file, try to resolve its full path
+                     $resolvedPath = (Resolve-Path -LiteralPath $item -ErrorAction Stop).ProviderPath
+                     $isDirectPath = $true
+                 } catch {
+                     Write-Warning "Path '$item' exists but could not be resolved. Error: $($_.Exception.Message). Skipping."
+                     # $resolvedPath remains null
+                 }
+            }
+
+            # If it wasn't resolved as a direct file path, try treating it as a predefined list name
+            if (-not $isDirectPath) {
+                 $constructedPath = Join-Path -Path $commandsFolder -ChildPath "pp_commands_$($item).csv"
+                 if (Test-Path -LiteralPath $constructedPath -PathType Leaf) {
+                     # The constructed path exists, use it directly (already absolute or relative to script root)
+                     $resolvedPath = $constructedPath
+                 }
+            }
+
+            # Add the path if successfully resolved and not already added
+            if (( $null -ne $resolvedPath ) -and (-not $csvFilesToProcess.Contains($resolvedPath))) {
+                 $csvFilesToProcess.Add($resolvedPath)
+            } elseif ( $null -eq $resolvedPath) { # Only warn if resolution failed entirely
+                 Write-Warning "Could not resolve '$item' as a direct CSV file path or as a predefined list name in '$commandsFolder'. Skipping."
+            }
         }
-        $sampleResultObject | Format-List
-        Write-Host "--- [TEMPORARY] End of Test ---`n" -ForegroundColor Yellow
-        # Read-Host "Press Enter to continue script execution..." # Optional: Pause script here during testing
-        # --- END OF TEMPORARY TEST CODE --- REMOVE THIS BLOCK BEFORE STEP 2 ---
 
-        foreach ($listName in $uniqueListNames) {
-            Write-Host "--- Processing command list: '$listName' ---" -ForegroundColor Cyan
+        if ($csvFilesToProcess.Count -eq 0) {
+            Write-Error "No valid command lists or CSV files found to process."
+            return
+        }
+        # --- END MODIFIED SECTION ---
 
-            $commandsCsvFileName = "pp_commands_$($listName).csv"
-            $commandsFolder = Join-Path -Path $PSScriptRoot -ChildPath "data" | Join-Path -ChildPath "commands" #
-            $commandsCsvPath = Join-Path -Path $commandsFolder -ChildPath $commandsCsvFileName
 
+        # --- STEP 3A: Initialize new master results collection ---
+        $allResultsByList = @{}
+
+        foreach ($commandsCsvPath in $csvFilesToProcess) {
+            $listName = [System.IO.Path]::GetFileNameWithoutExtension($commandsCsvPath).Replace('pp_commands_', '')
+
+            Write-Host "--- Processing command list/file: '$listName' (Source: '$commandsCsvPath') ---" -ForegroundColor Cyan # Slightly updated message
+
+            if ($script:StopPPRun) {
+                Write-Host "Skipping list/file '$listName' because BreakOnError was triggered earlier." -ForegroundColor Yellow
+                break
+            }
 
             if (-not (Test-Path -Path $commandsCsvPath -PathType Leaf)) {
                 Write-Error "Command list file not found: '$commandsCsvPath'. Skipping list '$listName'."
-                $grandTotalListsProcessed++
                 $allCommandsForReport[$listName] = @() 
                 $failedIndicesByList[$listName] = [System.Collections.Generic.List[int]]::new() 
                 continue
@@ -2320,15 +2285,10 @@ switch ($Command.ToLower()) {
 
             Write-Debug "Run command detected. List: '$listName', BreakOnError: $BreakOnError, Parallel: $Parallel"
 
-            # Initialize counters for this list
-            $listSucceededCount = 0
-            $listFailedCount = 0
             $listTotalCommands = 0
             $listSkippedCount = 0
             $sync = $null
-            $currentListCommandsForReport = @() 
-            $currentListFailedIndices = [System.Collections.Generic.List[int]]::new()
-
+            $currentListResults = [System.Collections.Generic.List[PSCustomObject]]::new()
             $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
             try {
@@ -2336,20 +2296,38 @@ switch ($Command.ToLower()) {
                 $rawCommandsFromCsv = Import-Csv -LiteralPath $commandsCsvPath -ErrorAction Stop
                 $originalCommandCount = $rawCommandsFromCsv.Count
 
-                # --- Step 1a: Capture all original paths for reporting ---
-                $currentListCommandsForReport = $rawCommandsFromCsv | Select-Object -ExpandProperty Path
-                $allCommandsForReport[$listName] = $currentListCommandsForReport
+                Write-Verbose "Processing $($rawCommandsFromCsv.Count) rows from $commandsCsvPath"
+                $commandsToProcess = @(
+                    $rawCommandsFromCsv | ForEach-Object -Begin { $script:csvIdx = 0 } -Process {
+                        $script:csvIdx++ # Keep track of original row number (1-based)
+                        $commandPath = $_.Path # CSV header is 'Path'
+                        $customName = $_.CustomName # CSV header is 'CustomName'
 
-                # --- Step 2: Filter out empty/whitespace commands ---
-                $commandsToRun = $rawCommandsFromCsv | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Path) }
-                $listTotalCommands = $commandsToRun.Count
+                        # Filter out empty/whitespace command paths here
+                        if (-not [string]::IsNullOrWhiteSpace($commandPath)) {
+                            # Create the CommandInfo object expected by Invoke-CommandTracked
+                            [PSCustomObject]@{
+                                OriginalIndex      = $script:csvIdx   
+                                ListName           = $listName         
+                                CommandString      = $commandPath
+                                CustomName         = if (-not [string]::IsNullOrWhiteSpace($customName)) { $customName } else { $commandPath }
+                                RuntimeIndex       = 1  
+                                ExecutedInParallel = $false
+                            }
+                        } else {
+                            Write-Verbose "Skipping empty command path at original index $script:csvIdx"
+                        }
+                    }
+                )
+                $listTotalCommands = $commandsToProcess.Count 
+                Write-Verbose "Prepared $($listTotalCommands) valid commands to process for list '$listName'."
 
-                # --- Step 3: Calculate and report skipped/remaining counts ---
-                $listSkippedCount = $originalCommandCount - $listTotalCommands
+                # --- Calculate skipped counts  ---
+                $listSkippedCount = $originalCommandCount - $listTotalCommands # Initial skips are from empty lines
                 if ($listSkippedCount -gt 0) {
                     Write-Warning "Skipped $listSkippedCount empty/whitespace command entries in list '$listName'."
                 }
-                # Issue warning if no valid commands are left, but DO NOT use an else block
+                # Issue warning if no valid commands are left (logic remains the same)
                 if ($listTotalCommands -eq 0) {
                     Write-Warning "No valid commands to execute in list '$listName'."
                 }
@@ -2363,44 +2341,53 @@ switch ($Command.ToLower()) {
                     }
                     Write-Debug "Captured $($globalVars.Count) global variables for GVA"
                     if ($globalVars.Count -gt 100) {
-                        Write-Warning "Cloning $($globalVars.Count) variables may impact performance"
+                        Write-Verbose "Cloning $($globalVars.Count) variables may impact performance"
                     }
                 }
-
+                # ---  Parallel Execution ---      #
                 if ($Parallel) {
-                    ##### --- Parallel Execution Logic ---#####
-                    $sync = [Hashtable]::Synchronized(@{
-                        Break = $false
-                        Errors = [System.Collections.Concurrent.ConcurrentBag[object]]::new()
-                        SuccessCount = 0
-                        FailedCount = 0
-                    })
-
-                    # Create context object BEFORE parallel execution
+                    Write-Debug "Starting parallel execution for list '$listName' with $($commandsToProcess.Count) commands using Invoke-CommandTracked"
+        
+                    # --- Setup for Parallel Execution ---
+                    $sync = [Hashtable]::Synchronized(@{ Break = $false })
+        
+                    # Create context object - use $globalVars captured *before* this if block
                     $parallelContext = [PSCustomObject]@{
                         GlobalVariableAccess = $GlobalVariableAccess
-                        BreakOnError = $BreakOnError
-                        Sync = $sync
-                        GlobalVars = if ($GlobalVariableAccess) {
-                            # Re-capture inside the parallel block's setup phase might be more reliable
-                            Get-Variable -Scope Global | Where-Object { $_.Options -notmatch 'Constant|ReadOnly' -and $_.Name -notmatch '^(psculture|psuisulture|psversiontable|error|host|pid|home|_|args|this)$' }
-                        } else { $null }
+                        BreakOnError         = $BreakOnError
+                        Sync                 = $sync
+                        GlobalVars           = if ($GlobalVariableAccess) { $globalVars } else { $null }
                     }
-                    Write-Debug "Starting parallel execution for list '$listName' with $listTotalCommands commands"
 
-                    # Add index to command objects before starting parallel execution
-                    Remove-Variable script:i -ErrorAction SilentlyContinue
-                    $script:i = 0; $commandsToRunWithIndex = $commandsToRun | Select-Object *, @{Name='OriginalIndex'; Expression={$script:i++; $script:i}}
+                    $commandsToProcess | ForEach-Object { $_.ExecutedInParallel = $true }
+                    
+                    # --- Display Progress Bar Before Parallel Execution ---
+                    $progressParams = @{
+                        Activity = "Parallel Processing List: '$listName'"
+                        Status   = "Executing $($commandsToProcess.Count) commands..."
+                        Id       = 1 # Use a consistent ID for this progress bar
+                        PercentComplete = -1 # Indicates indeterminate (marquee) style if supported, or 0
+                    }
+                    Write-Progress @progressParams
+                    # --- End Progress Bar Setup ---
 
-                    $commandsToRunWithIndex | ForEach-Object -Parallel {
+                    # --- Execute in Parallel ---
+                    $collectedResults = $commandsToProcess | ForEach-Object -Parallel {
+                        # --- Inside the Parallel Thread ---
                         $threadContext = $using:parallelContext
-                        $localListName = $using:listName
-                        $commandIndex = $_.OriginalIndex
+                        $cmdInfo = $_ # The current CommandInfo object
+                        
+                        # --- Import necessary module ---
+                        try {
+                            Import-Module -Name $using:executionModulePath -Force -Scope Global -ErrorAction Stop
+                        } catch {
+                            Write-Warning "Failed to import PP.Execution module in parallel thread (Path: $($using:executionModulePath)). Error: $($_.Exception.Message)"
+                        }
+                        # --- End Module Import ---
 
-                        # --- GVA Injection ---
+                        # --- GVA Injection (Same logic as before) ---
                         if ($threadContext.GlobalVariableAccess) {
                             if ($null -ne $threadContext.GlobalVars) {
-                                Write-Debug "Injecting $($threadContext.GlobalVars.Count) variables into parallel thread for list '$localListName'"
                                 $threadContext.GlobalVars | ForEach-Object {
                                     try {
                                         Set-Variable -Name $_.Name -Value $_.Value -Scope Global -Force -ErrorAction Stop
@@ -2408,325 +2395,255 @@ switch ($Command.ToLower()) {
                                         Write-Warning "Failed to inject variable '$($_.Name)' into parallel thread. Error: $($_.Exception.Message)"
                                     }
                                 }
-                            } else {
-                                Write-Debug "GVA enabled but no GlobalVars found in context for list '$localListName'"
                             }
                         }
-
-                        # --- Use context variables ---
-                        $commandString = $_.Path # 'Path' column holds the command
-                        $customName = if (-not [string]::IsNullOrWhiteSpace($_.CustomName)) { $_.CustomName } else { $commandString }
-
+        
+                        # --- Check for Break Signal ---
                         if ($threadContext.Sync.Break -and $threadContext.BreakOnError) {
-                            Write-Host "#$($commandIndex) [List:'$localListName'] Skipping due to prior break signal: $customName"
-                            return
+                            # Create and return a 'Skipped' result object if break was signalled
+                            $skippedResult = $cmdInfo | Select-Object * # Clone base info
+                            $skippedResult.Status = 'Skipped'
+                            # Add default null values for runtime fields for consistency
+                            $skippedResult | Add-Member -MemberType NoteProperty -Name StartTime -Value $null -Force -ErrorAction SilentlyContinue
+                            $skippedResult | Add-Member -MemberType NoteProperty -Name EndTime -Value $null -Force -ErrorAction SilentlyContinue
+                            $skippedResult | Add-Member -MemberType NoteProperty -Name Duration -Value $null -Force -ErrorAction SilentlyContinue
+                            $skippedResult | Add-Member -MemberType NoteProperty -Name Output -Value $null -Force -ErrorAction SilentlyContinue
+                            $skippedResult | Add-Member -MemberType NoteProperty -Name ErrorRecord -Value $null -Force -ErrorAction SilentlyContinue
+        
+                            return $skippedResult
                         }
 
-                        try {
-                            $scriptBlock = [ScriptBlock]::Create($commandString)
-                            $output = $null
-                            $elapsedTime = $null
-
-                            $elapsedTime = Measure-Command {$output = & $scriptBlock 2>&1}
-
-                            $output | ForEach-Object { Write-Output $_ }
-
-                            if (-not $? -or ($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })) {
-                                $errorDetail = ($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | Select-Object -First 1).Exception.Message
-                                throw "Command failed: $commandString. Detail: $errorDetail"
-                            }
-
-                            # Format the elapsed time
-                            $timeString = "{0:N3}s" -f $elapsedTime.TotalSeconds
-                            Write-Host "#$($commandIndex) [List:'$localListName'] Success: ($timeString) $commandString"
-                            $threadContext.Sync.SuccessCount++
+                        # Check if Error exists and should be displayed
+                        if ($singleResult.Status -eq 'Failure' -and $null -ne $singleResult.ErrorRecord) {
+                            Write-Host "  Error:" -ForegroundColor Red 
+                            ($singleResult.ErrorRecord | Out-String).TrimEnd() | ForEach-Object { Write-Host "    $_" -ForegroundColor Red }
                         }
-                        catch {
-                            # --- Increment Failure Counter (Parallel) ---
-                            $threadContext.Sync.FailedCount++
-                            $errorMsg = "#$($commandIndex) [List:'$localListName'] Error: $customName`nCommand: $commandString`nDetails: $($_.Exception.Message)"
-                            $threadContext.Sync.Errors.Add($errorMsg) # Store index within the error message
-                            Write-Host "#$($commandIndex) [List:'$localListName'] Error executing: $customName" # Report error immediately
 
-                            if ($threadContext.BreakOnError) {
-                                $threadContext.Sync.Break = $true
-                                Write-Host "Critical error detected in list '$localListName'. Signalling stop."
-                            }
-                        }
-                    } -ThrottleLimit 10 
+                        $singleResult = Invoke-CommandTracked -CommandInfo $cmdInfo -CaptureOutput $true
+        
 
-                    # --- Added: Populate failed indices from error messages AFTER parallel run ---
-                    if (-not $sync.Errors.IsEmpty) {
-                        Write-Host "=== Errors Summary (List: '$listName') ===" -ForegroundColor Yellow
-                        foreach ($err in $sync.Errors) {
-                            Write-Host "- $err" -ForegroundColor Red
-                            # Extract index from error message
-                            if ($err -match '^#(\d+)\s') {
-                                $failedIndex = [int]$matches[1]
-                                if (-not $currentListFailedIndices.Contains($failedIndex)) {
-                                    $currentListFailedIndices.Add($failedIndex)
-                                }
-                            }
+                        # --- Return the result object from the thread ---
+                        return $singleResult
+                        # --- End of Parallel Thread ---
+                    } -ThrottleLimit 10
+                    # --- Remove Progress Bar After Parallel Execution ---
+                    Write-Progress @progressParams -Completed
+
+                    # --- Post-Parallel Processing ---
+                    # Add collected results to the main list for this listName
+                    if ($null -ne $collectedResults) {
+                        # Ensure we handle both single object and array returns correctly by iterating
+                        foreach ($item in $collectedResults) { # Loop works for single items or arrays
+                             if ($null -ne $item) { # Add a null check for safety
+                                 $currentListResults.Add($item)
+                             }
                         }
-                        Write-Host "==========================================" -ForegroundColor Yellow
                     }
+                    # Sort results by OriginalIndex as parallel execution order is not guaranteed
+                    $currentListResults = $currentListResults | Sort-Object OriginalIndex
+                } else {
+                    #---------------------------------#
+                    # --- Sequential Execution ---    #
+                    #---------------------------------#
+                    Write-Debug "Starting sequential execution for list '$listName' with $($commandsToProcess.Count) commands using Invoke-CommandTracked"
+                    $breakSignalled = $false # Flag to track if BreakOnError was triggered
 
-                    # Assign parallel counts to list-level counters for the finally block
-                    $listSucceededCount = $sync.SuccessCount
-                    $listFailedCount = $sync.FailedCount
-
-                    # --- Added: Mark remaining commands as failed if break occurred ---
-                    if ($sync.Break -and $BreakOnError) {
-                         Write-Error "Execution terminated early for list '$listName' due to critical error(s) and BreakOnError setting."
-                         $startIndexToMarkFailed = $listSucceededCount + $listFailedCount + 1
-                         for ($i = $startIndexToMarkFailed; $i -le $listTotalCommands; $i++) {
-                              if (-not $currentListFailedIndices.Contains($i)) {
-                                   $currentListFailedIndices.Add($i)
-                              }
-                         }
-                    } else {
-                         # Avoid double completion message if no errors occured
-                         if ($sync.Errors.IsEmpty) {
-                             Write-Host "Parallel command execution completed successfully for list '$listName'."
-                         } else {
-                             Write-Host "Parallel command execution completed with errors for list '$listName'."
-                         }
-                    }
-                 } ##### --- End Parallel Execution Logic ---#####
-                else {
-                    ##### --- Sequential Execution ---#####
-                    Write-Debug "Starting sequential execution for list '$listName' with $listTotalCommands commands"
-                    $listHadErrors = $false
-                    $breakOccurred = $false # --- Added: Track if break happened
-                    $cmdIndex = 0 # Initialize index counter for sequential loop
-                    foreach ($cmdInfo in $commandsToRun) {
-                        $cmdIndex++ # Increment index (1-based for display)
-                        $commandString = $cmdInfo.Path
-                        $customName = if (-not [string]::IsNullOrWhiteSpace($cmdInfo.CustomName)) { $cmdInfo.CustomName } else { $commandString }
+                foreach ($cmdInfo in $commandsToProcess) {
+                    # Print Header
+                    $headerText = "`e[1;37;44m[$($cmdInfo.OriginalIndex)] Command > [$($cmdInfo.CustomName)]:`e[0m" # `e[0m resets formatting
+                    Write-Host $headerText
+                    # 1. EXECUTE THE COMMAND FIRST to get the result
+                    $singleResult = Invoke-CommandTracked -CommandInfo $cmdInfo -CaptureOutput $true
                     
-                        if (-not [string]::IsNullOrWhiteSpace($commandString)) {
-                            try {
-                                $scriptBlock = [ScriptBlock]::Create($commandString)
-                                $output = $null
-                                $elapsedTime = $null
-    
-                                $elapsedTime = Measure-Command {$output = & $scriptBlock 2>&1}
-    
-                                # Output all results including errors
-                                $output | ForEach-Object { Write-Output $_ }
-                                $hasError = -not $? -or ($output | Where-Object {
-                                    $_ -is [System.Management.Automation.ErrorRecord]
-                                })
-                                if ($hasError) {
-                                    $errorDetail = ($output | Where-Object {
-                                        $_ -is [System.Management.Automation.ErrorRecord]
-                                    } | Select-Object -First 1).Exception.Message
-                                    throw "Command failed: $commandString. Detail: $errorDetail"
-                                }
-    
-                                # Format the elapsed time
-                                $timeString = "{0:N3}s" -f $elapsedTime.TotalSeconds
-                                # --- Modified Success Log ---
-                                Write-Host "#$($cmdIndex) [List:'$listName'] Success: ($timeString) $commandString"
-                                # --- Increment Success Counter (Sequential) ---
-                                $listSucceededCount++
-    
-                            } #Success log
-                            catch {
-                                # --- Increment Failure Counter (Sequential) ---
-                                $listFailedCount++
-                                $listHadErrors = $true
-                                # --- Added: Add index to failed list ---
-                                $currentListFailedIndices.Add($cmdIndex) 
-                                # --- Modified Error Log ---
-                                $errorMsg = "#$($cmdIndex) [List:'$listName'] Error executing: $customName`nCommand: $commandString`nDetails: $($_.Exception.Message)"
-                                Write-Host $errorMsg -ForegroundColor Red
-    
-                                if ($BreakOnError) {
-                                    Write-Error "Execution halted due to error in list '$listName' and -b flag."
-                                    $breakOccurred = $true # --- Added: Mark break
-                                    break # Exit foreach command loop
-                                } else {
-                                    Write-Warning "Continuing to next command within list '$listName' despite error."
-                                }
-                            }
+
+                    # 2. Add the result object to our list for this command list
+                    $currentListResults.Add($singleResult)
+                    
+                    # 3. --- Combined Real-time Logging ---
+                    $hasOutput = $null -ne $singleResult.Output -and $singleResult.Output.Length -gt 0
+                    $hasError = $singleResult.Status -eq 'Failure' -and $null -ne $singleResult.ErrorRecord
+
+                    $hasOutput = $null -ne $singleResult.Output -and $singleResult.Output.Length -gt 0
+                    $hasError = $singleResult.Status -eq 'Failure' -and $null -ne $singleResult.ErrorRecord
+
+                    # Print Output, if any, indented
+                    if ($hasOutput) {
+                        if ($singleResult.Output -is [array]) {
+                            $singleResult.Output | ForEach-Object { Write-Host "    $_" } # Indent array lines
                         } else {
-                                Write-Warning "#$($cmdIndex) Skipping empty command string (CustomName: '$customName') in list '$listName'"
-                                # --- Added: Track skipped index as failed for simplicity in report (limitation) ---
-                                if (-not $currentListFailedIndices.Contains($cmdIndex)) { $currentListFailedIndices.Add($cmdIndex) }
+                            Write-Host "    $($singleResult.Output)" # Indent single line
                         }
-                    } # End foreach command in list
-                    
-                    # --- Added: Mark remaining commands as failed if break occurred ---
-                    if ($breakOccurred) {
-                         $startIndexToMarkFailed = $cmdIndex + 1 # Start from the one after the loop broke
-                         for ($i = $startIndexToMarkFailed; $i -le $listTotalCommands; $i++) {
-                              if (-not $currentListFailedIndices.Contains($i)) {
-                                   $currentListFailedIndices.Add($i)
-                              }
-                         }
                     }
 
+                    # Print Error, if any, indented
+                    if ($hasError) {
+                        # Write-Host "  Error:" -ForegroundColor Red
+                        ($singleResult.ErrorRecord | Out-String).TrimEnd() -split '[\r\n]' | ForEach-Object { Write-Host "    $_" -ForegroundColor Red } # Indent error lines
+                    }
+
+                    # Print Final Status Line
+                    $indicator = switch ($singleResult.Status) {
+                        'Success' { "🟢" }
+                        'Failure' { "🔴" }
+                        default   { "?" }
+                    }
+                    $durationStr = $singleResult.Duration.TotalSeconds.ToString('N3')
+                    $logLine = "$indicator [$($singleResult.CommandString)] ${durationStr}s"
+                    $logColor = if ($singleResult.Status -eq 'Failure') { 'Red' } else { 'Gray' } 
+                    Write-Host $logLine -ForegroundColor $logColor
+
+                    Write-Host ""
+                    # --- End Combined Real-time Logging ---
+
+                    # --- Handle BreakOnError  ---
+                    if ($singleResult.Status -eq 'Failure' -and $BreakOnError) {
+                        # Write-Host "BreakOnError triggered globally for command: $($cmdInfo.CommandString)" -ForegroundColor Red
+                        $breakSignalled = $true
+                        $script:StopPPRun = $true # Set the global flag
+                        break # Exit inner loop
+                    }
+                } # End foreach ($cmdInfo in $commandsToProcess)
+
+                    # --- Handle Skipped Commands After Break ---
+                    if ($breakSignalled) {
+                        # Find the index of the command that caused the break
+                        $lastExecutedIndex = $currentListResults[-1].OriginalIndex
+
+                        Write-Verbose "Marking remaining commands as skipped due to BreakOnError after index $lastExecutedIndex."
+
+                        # Find commands in the original list that were not executed
+                        $skippedCommands = $commandsToProcess | Where-Object { $_.OriginalIndex -gt $lastExecutedIndex }
+
+                        foreach ($skippedCmdInfo in $skippedCommands) {
+                            # Create a 'Skipped' result object
+                            $skippedResult = $skippedCmdInfo | Select-Object * # Clone base info
+                            $skippedResult.Status = 'Skipped'
+                            # Add default null values for runtime fields for consistency
+                            $skippedResult | Add-Member -MemberType NoteProperty -Name StartTime -Value $null -Force
+                            $skippedResult | Add-Member -MemberType NoteProperty -Name EndTime -Value $null -Force
+                            $skippedResult | Add-Member -MemberType NoteProperty -Name Duration -Value $null -Force
+                            $skippedResult | Add-Member -MemberType NoteProperty -Name Output -Value $null -Force
+                            $skippedResult | Add-Member -MemberType NoteProperty -Name ErrorRecord -Value $null -Force
+
+                            $currentListResults.Add($skippedResult)
+                            Write-Verbose ("Marked command #$($skippedResult.OriginalIndex) ('$($skippedResult.CustomName)') as Skipped.")
+                        }
+                    }
+
+                    # --- GVA Cleanup  ---
                     if ($GlobalVariableAccess) {
                         Remove-Variable globalVars -ErrorAction SilentlyContinue
                         [System.GC]::Collect()
                         Write-Debug "GVA cleanup possibly completed after list '$listName' (sequential)"
                     }
 
-                    if (-not ($listHadErrors -and $BreakOnError)) {
-                        if ($listHadErrors) {
-                            Write-Host "Finished sequential execution for list '$listName' with errors."
-                        } else {
-                            Write-Host "Finished sequential execution successfully for list '$listName'."
-                        }
-                    }
-                } ##### --- End Sequential Execution ---#####
-            }
+                    #---------------------------------------#
+                    # --- End Sequential Execution ---      #
+                    #---------------------------------------#
+                }
+            } # 'try' block closing brace 
             catch {
-                 Write-Error "Failed to process command list '$listName': $($_.Exception.Message)"
-                 # This catch block handles errors like failing to Import-Csv
-                 $allCommandsForReport[$listName] = $currentListCommandsForReport # Store whatever was loaded, likely empty/null
-                 # --- Added: Store empty failed list for this list ---
-                 $failedIndicesByList[$listName] = $currentListFailedIndices # Store the empty list
-                 if ($BreakOnError) {
+
+                if ($BreakOnError) {
                      Write-Error "Execution halted due to error processing list '$listName' and -b flag."
                      $stopwatch.Stop() 
-                     # --- Accumulate totals before exiting ---
-                     $grandTotalListsProcessed++
-                     $grandTotalExecutionTime += $stopwatch.Elapsed 
-                     if ($uniqueListNames.Count -gt 1) {
-                         Write-Host "`n--- Grand Summary Report (Execution Halted) ---" -ForegroundColor Yellow
-                         Write-Host "Total Command Lists Processed: $grandTotalListsProcessed" -ForegroundColor Yellow
-                         $totalTimeString = "{0:N3}s" -f $grandTotalExecutionTime.TotalSeconds
-                         Write-Host "Total Execution Time       : $totalTimeString" -ForegroundColor Yellow
-                         Write-Host "Total Commands Succeeded   : $grandTotalCommandsSucceeded" -ForegroundColor Yellow
-                         Write-Host "Total Commands Failed      : $grandTotalCommandsFailed" -ForegroundColor Yellow
-                         if ($grandTotalCommandsSkipped -gt 0) {
-                             Write-Host "Total Commands Skipped     : $grandTotalCommandsSkipped" -ForegroundColor Yellow
-                         }
-                         Write-Host "=====================================================" -ForegroundColor Yellow
-                     }
-                     # --- Modified: Command Status Report before exiting on error ---
-                     Write-Host "`n--- Command Status Report (Execution Halted) ---" -ForegroundColor Magenta
-                     foreach ($reportListName in $allCommandsForReport.Keys) {
-                         Write-Host "Command List: [$reportListName]" -ForegroundColor Magenta
-                         $reportCmdIndex = 0
-                         $listFailures = $failedIndicesByList[$reportListName] # Get potentially empty list
-                         if ($null -ne $allCommandsForReport[$reportListName]) {
-                             foreach ($reportCommand in $allCommandsForReport[$reportListName]) {
-                                 $reportCmdIndex++
-                                 $statusIndicator = if ($listFailures -contains $reportCmdIndex) { "🔴" } else { "🟢" }
-                                 Write-Host "$statusIndicator#$($reportCmdIndex) > $reportCommand"
-                             }
-                         } else {
-                             Write-Host " (No commands loaded for this list due to earlier error)"
-                         }
-                     }
-                     Write-Host "-----------------------------------------------------" -ForegroundColor Magenta
-                     return # Exit the 'run' block entirely
+                     $script:StopPPRun = $true
+                     
+                     break # Exit the 'run' block entirely
                  } else {
                      Write-Warning "Continuing to next list despite error processing '$listName'."
                  }
             }
             finally {
                 $stopwatch.Stop() # Stop timer for this list processing
-                $totalListExecutionTime = $stopwatch.Elapsed.TotalSeconds # Get seconds for list summary
+                $totalListExecutionTime = $stopwatch.Elapsed.TotalSeconds
                 $totalListTimeString = "{0:N3}s" -f $totalListExecutionTime
-
-                # --- Modified Final Output for List ---
-                Write-Host "---" # Separator line
-                # Calculate potentially skipped commands if break occurred
-                $executedCommands = $listSucceededCount + $listFailedCount
-                $skippedMessage = ""
-                # Reset listSkippedCount for calculation
-                $listSkippedCount = 0
-                # --- Updated condition to check recorded failed indices count vs listFailedCount ---
-                $breakSignalled = ($Parallel -and $null -ne $sync -and $sync.Break) -or (!$Parallel -and $breakOccurred)
-                if ($breakSignalled -and $BreakOnError) {
-                    # Count actual failures tracked vs total commands
-                    $actualFailures = $currentListFailedIndices.Count
-                    $actualSuccesses = $listTotalCommands - $actualFailures
-                    $listSkippedCount = $listTotalCommands - $actualSuccesses - $listFailedCount
-                    $listSkippedCount = $listTotalCommands - $executedCommands
-
-                    # Ensure counts align if possible, prioritizing tracked failures
-                    if ($currentListFailedIndices.Count -gt $listFailedCount) {
-                         $listFailedCount = $currentListFailedIndices.Count
-                         $executedCommands = $listSucceededCount + $listFailedCount
-                         $listSkippedCount = $listTotalCommands - $executedCommands
-                    }
-                    if ($listSkippedCount -gt 0) {
-                       $skippedMessage = ", $listSkippedCount skipped"
-                    } else {
-                       $listSkippedCount = 0
-                       $skippedMessage = ""
-                    }
-
+            
+                # --- STEP 3D: Calculate final counts from $currentListResults ---
+                # Default counts to zero in case $currentListResults is empty/null (e.g., CSV load failed)
+                $actualSuccessCount = 0
+                $actualFailureCount = 0
+                $actualSkippedCount = 0
+                if ($null -ne $currentListResults) {
+                    # Use Where-Object and Count for accurate counts based on Status property
+                    $actualSuccessCount = ($currentListResults | Where-Object { $_.Status -eq 'Success' }).Count
+                    $actualFailureCount = ($currentListResults | Where-Object { $_.Status -eq 'Failure' }).Count
+                    $actualSkippedCount = ($currentListResults | Where-Object { $_.Status -eq 'Skipped' }).Count
                 }
-
+                # $actualTotalProcessed = $currentListResults.Count # Could use this for verification if needed
+            
+                # --- Updated Per-List Summary Output ---
+                Write-Host "---" # Separator line
                 Write-Host "Total Execution Time: $totalListTimeString" -ForegroundColor Cyan
-                Write-Host "Total Commands : $listSucceededCount succeeded, $listFailedCount failed$skippedMessage" -ForegroundColor Cyan # Use updated counts
+            
+                # Create the skipped message based on the new count
+                $skippedMessage = if ($actualSkippedCount -gt 0) { ", $actualSkippedCount skipped" } else { "" }
+                # Display the summary using the newly calculated counts
+                Write-Host "Total Commands : $actualSuccessCount succeeded, $actualFailureCount failed$skippedMessage" -ForegroundColor Cyan
                 Write-Host "Command list [$listName] processing complete!" -ForegroundColor Cyan
                 Write-Host ""
 
-                # --- Accumulate Grand Totals ---
-                $grandTotalListsProcessed++
-                $grandTotalCommandsSucceeded += $listSucceededCount
-                $grandTotalCommandsFailed += $listFailedCount
-                $grandTotalCommandsSkipped += $listSkippedCount
-                $grandTotalExecutionTime += $stopwatch.Elapsed
-
-                # --- Added: Store the final failed indices list ---
-                $failedIndicesByList[$listName] = $currentListFailedIndices
-            }
+                # --- STEP 3D: Store the entire results list for this listName ---
+                $allResultsByList[$listName] = $currentListResults
+            } 
         }# End foreach list
 
-        Write-Host "" # Add a blank line before final summary
+        Write-Host "--- Command Status Report ---" -ForegroundColor Cyan
 
-        # --- Conditionally Display Grand Summary Report ---
-        if ($uniqueListNames.Count -gt 1) {
-            Write-Host "==================== FINAL SUMMARY ====================" -ForegroundColor Green
-            Write-Host "Total Command Lists Processed: $grandTotalListsProcessed" -ForegroundColor Green
-            $grandTotalTimeString = "{0:N3}s" -f $grandTotalExecutionTime.TotalSeconds # Format total time
-            Write-Host "Total Execution Time       : $grandTotalTimeString" -ForegroundColor Green
-            Write-Host "Total Commands Succeeded   : $grandTotalCommandsSucceeded" -ForegroundColor Green
-            Write-Host "Total Commands Failed      : $grandTotalCommandsFailed" -ForegroundColor Green # Uses accumulated (potentially adjusted) counts
-            if ($grandTotalCommandsSkipped -gt 0) {
-                Write-Host "Total Commands Skipped     : $grandTotalCommandsSkipped" -ForegroundColor Yellow
-            }
-            # Recalculate attempted based on accumulated totals
-            $grandTotalAttempted = $grandTotalCommandsSucceeded + $grandTotalCommandsFailed + $grandTotalCommandsSkipped 
-            Write-Host "Total Commands Attempted   : $grandTotalAttempted" -ForegroundColor Green
-            Write-Host "=====================================================" -ForegroundColor Green
-            Write-Host "" # Add a blank line after final summary
-        }
+        # Check if any results were collected at all
+        if ($null -eq $allResultsByList -or $allResultsByList.Count -eq 0) {
+            Write-Host " (No command lists were processed or no results were generated)"
+        } else {
+            # Iterate through the list names for which we have results stored
+            foreach ($reportListName in $allResultsByList.Keys | Sort-Object) {
+                Write-Host "Command List: [$reportListName]" -ForegroundColor Magenta
+                $listResults = $allResultsByList[$reportListName] # Get the list of result objects for this list
 
-        # --- Modified: Command Status Report Section with Indicators ---
-        Write-Host "--- Command Status Report ---" -ForegroundColor Magenta
-        foreach ($reportListName in $allCommandsForReport.Keys | Sort-Object) { # Sort keys for consistent order
-            Write-Host "Command List: [$reportListName]" -ForegroundColor Magenta
-            $reportCmdIndex = 0
-            # Safely get the list of failures, default to empty list if key not found
-            $listFailures = $failedIndicesByList.Item($reportListName)
-            if ($null -eq $listFailures) { $listFailures = @() } 
+                # Handle cases where the list might have been processed but yielded no results
+                # (e.g., list file existed but had no valid command rows)
+                if ($null -eq $listResults) {
+                    # This check is mostly for safety; finally block should always assign the list
+                    Write-Host " (Internal state error: Result list is null for '$reportListName')"
+                    continue # Skip to the next list name
+                }
+                if ($listResults.Count -eq 0) {
+                    # If Test-Path failed earlier, the key wouldn't be in $allResultsByList,
+                    # so this means the list was processed but had no executable commands.
+                    Write-Host " (List was empty or contained no valid commands to execute)"
+                    continue # Skip to the next list name
+                }
 
-            if ($null -ne $allCommandsForReport[$reportListName]) { # Check if list commands were loaded
-                 if ($allCommandsForReport[$reportListName].Count -eq 0 -and -not (Test-Path (Join-Path (Join-Path $PSScriptRoot "data" "commands") "pp_commands_$($reportListName).csv"))) {
-                     Write-Host " (List file not found)"
-                 } elseif ($allCommandsForReport[$reportListName].Count -eq 0) {
-                     Write-Host " (List was empty)"
-                 } else {
-                     foreach ($reportCommand in $allCommandsForReport[$reportListName]) {
-                         $reportCmdIndex++
-                         $statusIndicator = if ($listFailures -contains $reportCmdIndex) { "🔴" } else { "🟢" }
-                         Write-Host "$statusIndicator#$($reportCmdIndex) > $reportCommand"
-                     }
-                 }
-            } else {
-                 Write-Host " (No commands loaded for this list due to critical processing error)"
-            }
-        }
-        Write-Host "-----------------------------" -ForegroundColor Magenta
+                # Iterate through the actual result objects for this list (already sorted in Step 3C/3D)
+                foreach ($result in $listResults) {
+                    # Determine status indicator based on the Status property
+                    $statusIndicator = switch ($result.Status) {
+                        'Success' { "🟢" }
+                        'Failure' { "🔴" }
+                        'Skipped' { "⚪" } # Using white circle for skipped
+                        default   { "❓" } # Unknown status
+                    }
+
+                    # Format the output line using info from the result object
+                    # Include duration if available
+                    $durationString = if ($null -ne $result.Duration) { " ($($result.Duration.TotalSeconds.ToString('N3'))s)" } else { "" }
+                    # Use OriginalIndex from the result object
+                    $outputLine = "$statusIndicator#$($result.OriginalIndex)$durationString > $($result.CommandString)"
+
+                    # Add error details if it failed
+                    if ($result.Status -eq 'Failure' -and $null -ne $result.ErrorRecord) {
+                        # Append error message, handling potential line breaks in the message
+                        $errorMsg = ($result.ErrorRecord.Exception.Message )[0] # Show first line of error
+                        $outputLine += " - Error: $errorMsg"
+                    } elseif ($result.Status -eq 'Skipped') {
+                        $outputLine += " - Skipped" # Explicitly mention skipped
+                    }
+
+                    Write-Host $outputLine
+                } # End foreach result in listResults
+            } # End foreach reportListName
+        } # End else (results exist)
+
+        Write-Host "-----------------------------" -ForegroundColor Cyan
 
     }# End 'run' case
 
