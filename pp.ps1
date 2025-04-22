@@ -83,7 +83,7 @@ param(
 
      [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')]
      [Alias('i')]
-     [switch]$RunTimeIteration,
+     [int]$RunTimeIteration,
 
     # --- Help Switch Parameter ---
     [Parameter(Mandatory = $true, ParameterSetName = 'HelpSwitch')]
@@ -94,118 +94,10 @@ param(
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$RemainingArgs
 )
-$helpModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\help'
-$helpModulePath = Join-Path -Path $helpModuleDir -ChildPath 'PP.Help.psm1'
-Import-Module -Name $helpModulePath -Force
-
-# --- Import Execution Module ---
-$executionModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\PowerPath' # New Directory
-$executionModulePath = Join-Path -Path $executionModuleDir -ChildPath 'PP.Execution.psm1' # New File
-try {
-    # Import using user's pattern (-Force) + recommended scope (-Scope Global)
-    Import-Module -Name $executionModulePath -Force -Scope Global -ErrorAction Stop
-    Write-Verbose "Successfully imported PP.Execution module."
-} catch {
-    Write-Error "FATAL: Failed to import essential module '$executionModulePath'. Cannot continue. Error: $($_.Exception.Message)"
-    # return # or exit
-}
-# --- End Import Execution Module ---
-
-# --- 1. Handle Help Switch FIRST ---
-if ($PSCmdlet.ParameterSetName -eq 'HelpSwitch') {
-
-    if ($RemainingArgs -and $RemainingArgs[0] -eq 'web') {
-       Start-Process 'https://github.com/black-ether'
-       exit
-    } else {
-    Show-Help
-       exit
-    }
-}
-
-# --- 2. Handle Default Action (No Command Provided) ---
-if ($PSCmdlet.ParameterSetName -eq 'Default' -and -not $PSBoundParameters.ContainsKey('Command')) {
-    Show-MinimalHelp
-    exit
-}
-
-# --- 3. Handle 'ls' Alias ---
-if ($PSBoundParameters.ContainsKey('Command') -and $Command -eq 'ls') {
-    $Command = 'List'
-}
-
-
-Set-Variable -Name 'appName' -Value 'PowerPath' -Option ReadOnly -Description 'Application name used for file naming and messages'
-$storageDir = $PSScriptRoot
-$dataFile = Join-Path -Path $storageDir -ChildPath "pp_list.csv"
-$loaderScriptPath = Join-Path -Path $storageDir -ChildPath "pp_loader.ps1"
-# --- Command Data Storage ---
-$commandDataDir = Join-Path -Path $storageDir -ChildPath 'data\commands' # Note: Using '\' for Join-Path compatibility
-$defaultCommandFile = Join-Path -Path $commandDataDir -ChildPath "pp_commands.csv"
-$script:StopPPRun = $false
-
-# --- Configuration Loading ---
-$configFileName = "pp_settings.json"
-
-# Correctly build paths using nested Join-Path for compatibility
-$scriptConfPath = Join-Path -Path $PSScriptRoot -ChildPath ".config"
-$scriptConfPath = Join-Path -Path $scriptConfPath -ChildPath $configFileName
-
-$currentDirConfPath = Join-Path -Path $PWD -ChildPath ".config"
-$currentDirConfPath = Join-Path -Path $currentDirConfPath -ChildPath $configFileName
-
-$configFilePath = if (Test-Path $scriptConfPath) {
-    $scriptConfPath
-} elseif (Test-Path $currentDirConfPath) {
-    $currentDirConfPath
-} else {
-    Write-Warning "Configuration file '$configFileName' not found in script dir or current dir .config subfolder."
-    $null
-}
-
-$powerpathConfig = $null
-
-$defaultConfig = [PSCustomObject]@{
-        ColorMode    = 1
-        DisplaySize  = $true
-        DisplayPath  = $true
-        SimpleColors = [PSCustomObject]@{ EvenRow = '30;106'; OddRow = '7;30;46' }
-        AdvancedColors = [PSCustomObject]@{
-        EvenRow = [PSCustomObject]@{ Index = '1;41'; Name = '30;1;43'; Size = '44;90'; Path = '44;90' }
-        OddRow  = [PSCustomObject]@{ Index = '1;101'; Name = '30;1;103'; Size = '90;104'; Path = '90;104' }
-    }
-}
-
-if ($configFilePath -and (Test-Path $configFilePath)) {
-    try {
-        $powerpathConfig = Get-Content -Raw -Path $configFilePath | ConvertFrom-Json -ErrorAction Stop
-        Write-Debug "Loaded configuration from: $configFilePath"
-
-        # Ensure loaded config has the display properties, add if missing using defaults
-        if (-not $powerpathConfig.PSObject.Properties.Name.Contains('DisplaySize')) {
-             Write-Verbose "Configuration file '$configFilePath' is missing 'DisplaySize'. Using default $($defaultConfig.DisplaySize)."
-             $powerpathConfig | Add-Member -MemberType NoteProperty -Name 'DisplaySize' -Value $defaultConfig.DisplaySize
-        }
-         if (-not $powerpathConfig.PSObject.Properties.Name.Contains('DisplayPath')) {
-             Write-Verbose "Configuration file '$configFilePath' is missing 'DisplayPath'. Using default $($defaultConfig.DisplayPath)."
-             $powerpathConfig | Add-Member -MemberType NoteProperty -Name 'DisplayPath' -Value $defaultConfig.DisplayPath
-        }
-
-    } catch {
-        Write-Warning "Error reading or parsing configuration file '$configFilePath': $_. Using default configuration."
-        $powerpathConfig = $defaultConfig
-    }
-} else {
-     Write-Verbose "Configuration file not found or specified path invalid. Using default configuration values."
-     $powerpathConfig = $defaultConfig
-}
-# --- End Configuration Loading ---
-
 function Test-IsValidVariableName {
     param([string]$Name)
     return (![string]::IsNullOrEmpty($Name)) -and ($Name -match '^[a-zA-Z_][a-zA-Z0-9_-]*$')
 }
-
 function Get-PowerPathVariableInfo {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -267,12 +159,6 @@ function Get-PowerPathMappings {
         Write-Error "Failed to read or parse '$FilePath'. Error: $($_.Exception.Message)"
     }
     return $mappings
-}
-
-$global:powerpathMappings = Get-PowerPathMappings
-if (-not (Test-Path variable:global:PowerPathSizeCache)) {
-    Write-Debug "Initializing GLOBAL PowerPathSizeCache for the first time in this session."
-    $global:PowerPathSizeCache = @{}
 }
 function Set-PowerPathGlobalVariable {
     param(
@@ -546,7 +432,6 @@ $ErrorActionPreference = 'Continue'
         Set-Content -Path $loaderScriptPath -Value $loaderContent -Encoding UTF8 -NoNewline -ErrorAction Stop
     } catch { }
 }
-
 function Get-FolderSizeBytesRobo {
     param (
         [Parameter(Mandatory = $false)]
@@ -622,24 +507,6 @@ function Format-FileSize {
     elseif ($Size -ge 1MB) { "{0:N2} MB" -f ($Size / 1MB) }
     elseif ($Size -ge 1KB) { "{0:N0} KB" -f ($Size / 1KB) }
     else { "{0:N0} B" -f $Size }
-}
-# Ensure data directory exists if adding command data
-if ($Command -eq 'Add' -and $PSCmdlet.ParameterSetName -eq 'AddCommand') {
-    # For adding commands, ensure the command data directory exists
-    if (-not (Test-Path $commandDataDir)) {
-        try {
-            Write-Verbose "Creating data directory: $commandDataDir"
-            New-Item -Path $commandDataDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
-        } catch {
-            Write-Error "Failed create directory '$commandDataDir'. Error: $($_.Exception.Message)"
-            exit 1 # Stop if we can't create the needed directory
-        }
-    }
-}
-
-# Update Loader Script (Keep original condition for now - may need changes later)
-if ($Command -in 'add', 'add2', 'remove', 'rename', 'help') {
-    Update-PowerPathLoaderScript
 }
 function Update-MasterList {
     $masterFile = Join-Path $storageDir "pp_masterlist.csv"
@@ -815,6 +682,134 @@ function Format-PowerPathListRow {
             }
     }
 }
+
+#region #---Import Modules---# 
+$helpModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\help'
+$helpModulePath = Join-Path -Path $helpModuleDir -ChildPath 'PP.Help.psm1'
+$executionModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\PowerPath'
+$executionModulePath = Join-Path -Path $executionModuleDir -ChildPath 'PP.Execution.psm1'
+Import-Module -Name $helpModulePath -Force -ErrorAction Continue
+Import-Module -Name $executionModulePath -Force -Scope Global -ErrorAction Stop
+#endregion #---Import Modules---#
+
+#region #---Parameter Parsing and Initial Behavior---# 
+# --- 1. Handle Help Switch FIRST ---
+if ($PSCmdlet.ParameterSetName -eq 'HelpSwitch') {
+
+    if ($RemainingArgs -and $RemainingArgs[0] -eq 'web') {
+       Start-Process 'https://github.com/black-ether'
+       exit
+    } else {
+    Show-Help
+       exit
+    }
+}
+
+# --- 2. Handle Default Action (No Command Provided) ---
+if ($PSCmdlet.ParameterSetName -eq 'Default' -and -not $PSBoundParameters.ContainsKey('Command')) {
+    Show-MinimalHelp
+    exit
+}
+
+# --- 3. Handle 'ls' Alias ---
+if ($PSBoundParameters.ContainsKey('Command') -and $Command -eq 'ls') {
+    $Command = 'List'
+}
+#endregion #---Parameter Parsing and Initial Behavior---#
+
+#region #---Script Initialization and Configuration---# 
+# --- Core Application Settings ---
+Set-Variable -Name 'appName' -Value 'PowerPath' -Option ReadOnly -Description 'Application name used for file naming and messages'
+$storageDir = $PSScriptRoot
+# --- File/Directory Definitions ---
+$dataFile = Join-Path -Path $storageDir -ChildPath "pp_list.csv"
+$loaderScriptPath = Join-Path -Path $storageDir -ChildPath "pp_loader.ps1"
+# --- Command Data Storage ---
+$commandDataDir = Join-Path -Path $storageDir -ChildPath 'data\commands' # Note: Using '\' for Join-Path compatibility
+$defaultCommandFile = Join-Path -Path $commandDataDir -ChildPath "pp_commands.csv"
+$script:StopPPRun = $false
+
+$configFileName = "pp_settings.json"
+
+# Correctly build paths using nested Join-Path for compatibility
+$scriptConfPath = Join-Path -Path $PSScriptRoot -ChildPath ".config"
+$scriptConfPath = Join-Path -Path $scriptConfPath -ChildPath $configFileName
+
+$currentDirConfPath = Join-Path -Path $PWD -ChildPath ".config"
+$currentDirConfPath = Join-Path -Path $currentDirConfPath -ChildPath $configFileName
+
+$configFilePath = if (Test-Path $scriptConfPath) {
+    $scriptConfPath
+} elseif (Test-Path $currentDirConfPath) {
+    $currentDirConfPath
+} else {
+    Write-Warning "Configuration file '$configFileName' not found in script dir or current dir .config subfolder."
+    $null
+}
+
+$powerpathConfig = $null
+
+$defaultConfig = [PSCustomObject]@{
+        ColorMode    = 1
+        DisplaySize  = $true
+        DisplayPath  = $true
+        SimpleColors = [PSCustomObject]@{ EvenRow = '30;106'; OddRow = '7;30;46' }
+        AdvancedColors = [PSCustomObject]@{
+        EvenRow = [PSCustomObject]@{ Index = '1;41'; Name = '30;1;43'; Size = '44;90'; Path = '44;90' }
+        OddRow  = [PSCustomObject]@{ Index = '1;101'; Name = '30;1;103'; Size = '90;104'; Path = '90;104' }
+    }
+}
+
+if ($configFilePath -and (Test-Path $configFilePath)) {
+    try {
+        $powerpathConfig = Get-Content -Raw -Path $configFilePath | ConvertFrom-Json -ErrorAction Stop
+        Write-Debug "Loaded configuration from: $configFilePath"
+
+        # Ensure loaded config has the display properties, add if missing using defaults
+        if (-not $powerpathConfig.PSObject.Properties.Name.Contains('DisplaySize')) {
+             Write-Verbose "Configuration file '$configFilePath' is missing 'DisplaySize'. Using default $($defaultConfig.DisplaySize)."
+             $powerpathConfig | Add-Member -MemberType NoteProperty -Name 'DisplaySize' -Value $defaultConfig.DisplaySize
+        }
+         if (-not $powerpathConfig.PSObject.Properties.Name.Contains('DisplayPath')) {
+             Write-Verbose "Configuration file '$configFilePath' is missing 'DisplayPath'. Using default $($defaultConfig.DisplayPath)."
+             $powerpathConfig | Add-Member -MemberType NoteProperty -Name 'DisplayPath' -Value $defaultConfig.DisplayPath
+        }
+
+    } catch {
+        Write-Warning "Error reading or parsing configuration file '$configFilePath': $_. Using default configuration."
+        $powerpathConfig = $defaultConfig
+    }
+} else {
+     Write-Verbose "Configuration file not found or specified path invalid. Using default configuration values."
+     $powerpathConfig = $defaultConfig
+}
+#endregion #---Script Initialization and Configuration---# 
+
+#region #---Global State Initialization and Directory Setup---#
+$global:powerpathMappings = Get-PowerPathMappings
+if (-not (Test-Path variable:global:PowerPathSizeCache)) {
+    Write-Debug "Initializing GLOBAL PowerPathSizeCache for the first time in this session."
+    $global:PowerPathSizeCache = @{}
+}
+# Ensure data directory exists if adding command data
+if ($Command -eq 'Add' -and $PSCmdlet.ParameterSetName -eq 'AddCommand') {
+    # For adding commands, ensure the command data directory exists
+    if (-not (Test-Path $commandDataDir)) {
+        try {
+            Write-Verbose "Creating data directory: $commandDataDir"
+            New-Item -Path $commandDataDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        } catch {
+            Write-Error "Failed create directory '$commandDataDir'. Error: $($_.Exception.Message)"
+            exit 1 # Stop if we can't create the needed directory
+        }
+    }
+}
+
+# Update Loader Script (Keep original condition for now - may need changes later)
+if ($Command -in 'add', 'add2', 'remove', 'rename', 'help') {
+    Update-PowerPathLoaderScript
+}
+#endregion #---Global State Initialization and Directory Setup---#
 
 switch ($Command.ToLower()) {
     'add' {
@@ -1115,10 +1110,7 @@ switch ($Command.ToLower()) {
     'list' {
         Write-Debug "DEBUG: List command detected. Set: $($PSCmdlet.ParameterSetName)"
         if ($ListCommands) {
-
-
         # This block determines WHICH files to process and puts them in $filesToProcess
-
         [System.Collections.Generic.List[System.IO.FileInfo]]$filesToProcess = @() # Use a list to hold FileInfo objects
 
         if ($PSBoundParameters.ContainsKey('CommandGroupFilter')) {
@@ -2203,7 +2195,6 @@ switch ($Command.ToLower()) {
         #     ExecutedInParallel = $false # Boolean: Whether it ran via ForEach-Object -Parallel
         # }
         # -------------------------------------------------------------
-
         $inputsToResolve = @()
         if ($PSBoundParameters.ContainsKey('CmdListName')) {
             foreach ($item in $CmdListName) {
@@ -2220,6 +2211,19 @@ switch ($Command.ToLower()) {
             return
         }
 
+        # --- Determine Iteration Count ---
+        $iterationCount = 1 # Default
+        if ($PSBoundParameters.ContainsKey('RunTimeIteration')) {
+            if ($RunTimeIteration -ge 1) {
+                $iterationCount = $RunTimeIteration
+                Write-Verbose "Command iteration count set to $iterationCount."
+            } else {
+                Write-Warning "Invalid -RunTimeIteration value ($RunTimeIteration). Must be 1 or greater. Defaulting to 1."
+                # Keep $iterationCount = 1
+            }
+        }
+        # --- End Determine Iteration Count ---
+
         $csvFilesToProcess = [System.Collections.Generic.List[string]]::new()
         $commandsFolder = Join-Path -Path $PSScriptRoot -ChildPath "data" | Join-Path -ChildPath "commands" # Define folder for resolving names
 
@@ -2234,7 +2238,7 @@ switch ($Command.ToLower()) {
                      $resolvedPath = (Resolve-Path -LiteralPath $item -ErrorAction Stop).ProviderPath
                      $isDirectPath = $true
                  } catch {
-                     Write-Warning "Path '$item' exists but could not be resolved. Error: $($_.Exception.Message). Skipping."
+                     Write-Verbose "Path '$item' exists but could not be resolved. Error: $($_.Exception.Message). Skipping."
                      # $resolvedPath remains null
                  }
             }
@@ -2298,27 +2302,27 @@ switch ($Command.ToLower()) {
 
                 Write-Verbose "Processing $($rawCommandsFromCsv.Count) rows from $commandsCsvPath"
                 $commandsToProcess = @(
-                    $rawCommandsFromCsv | ForEach-Object -Begin { $script:csvIdx = 0 } -Process {
-                        $script:csvIdx++ # Keep track of original row number (1-based)
-                        $commandPath = $_.Path # CSV header is 'Path'
-                        $customName = $_.CustomName # CSV header is 'CustomName'
+                $rawCommandsFromCsv | ForEach-Object -Begin { $script:csvIdx = 0 } -Process {
+                $script:csvIdx++ 
+                $commandPath = $_.Path 
+                $customName = $_.CustomName 
 
-                        # Filter out empty/whitespace command paths here
-                        if (-not [string]::IsNullOrWhiteSpace($commandPath)) {
-                            # Create the CommandInfo object expected by Invoke-CommandTracked
-                            [PSCustomObject]@{
-                                OriginalIndex      = $script:csvIdx   
-                                ListName           = $listName         
-                                CommandString      = $commandPath
-                                CustomName         = if (-not [string]::IsNullOrWhiteSpace($customName)) { $customName } else { $commandPath }
-                                RuntimeIndex       = 1  
-                                ExecutedInParallel = $false
-                            }
-                        } else {
-                            Write-Verbose "Skipping empty command path at original index $script:csvIdx"
-                        }
+                # Filter out empty/whitespace command paths here
+                if (-not [string]::IsNullOrWhiteSpace($commandPath)) {
+                    # Create the CommandInfo object expected by Invoke-CommandTracked
+                    [PSCustomObject]@{
+                        OriginalIndex      = $script:csvIdx   
+                        ListName           = $listName         
+                        CommandString      = $commandPath
+                        CustomName         = if (-not [string]::IsNullOrWhiteSpace($customName)) { $customName } else { $commandPath }
+                        RuntimeIndex       = 1  
+                        ExecutedInParallel = $false
                     }
-                )
+                } else {
+                    Write-Verbose "Skipping empty command path at original index $script:csvIdx"}
+                } #end rawCommandsFromCsv
+            ) # end commandsToProcess
+            
                 $listTotalCommands = $commandsToProcess.Count 
                 Write-Verbose "Prepared $($listTotalCommands) valid commands to process for list '$listName'."
 
@@ -2329,11 +2333,11 @@ switch ($Command.ToLower()) {
                 }
                 # Issue warning if no valid commands are left (logic remains the same)
                 if ($listTotalCommands -eq 0) {
-                    Write-Warning "No valid commands to execute in list '$listName'."
-                }
-                $globalVars = @()
+                    Write-Warning "No valid commands found in '$commandsCsvPath'. Skipping iterations for this file."
+                }else {
 
                 # Variable Capture
+                $globalVars = @()
                 if ($GlobalVariableAccess) {
                     $globalVars = Get-Variable -Scope Global | Where-Object {
                         $_.Options -notmatch 'Constant|ReadOnly' -and
@@ -2344,6 +2348,15 @@ switch ($Command.ToLower()) {
                         Write-Verbose "Cloning $($globalVars.Count) variables may impact performance"
                     }
                 }
+
+            foreach ($iter in 1..$iterationCount) {
+
+                if ($script:StopPPRun) {
+                    Write-Warning "Skipping iteration $iter for '$listName' due to BreakOnError trigger."
+                    break # Exit the iteration loop for this file
+                }
+                Write-Host "--- Starting Iteration $iter/$iterationCount for '$listName' ---" -ForegroundColor Gray
+
                 # ---  Parallel Execution ---      #
                 if ($Parallel) {
                     Write-Debug "Starting parallel execution for list '$listName' with $($commandsToProcess.Count) commands using Invoke-CommandTracked"
@@ -2449,11 +2462,15 @@ switch ($Command.ToLower()) {
                     $breakSignalled = $false # Flag to track if BreakOnError was triggered
 
                 foreach ($cmdInfo in $commandsToProcess) {
+
+                    $currentCmdInfoForIter = $cmdInfo | Select-Object * # Shallow clone
+                    $currentCmdInfoForIter.RuntimeIndex = $iter # Set based on the OUTER iteration loop variable
+                
                     # Print Header
                     $headerText = "`e[1;37;44m[$($cmdInfo.OriginalIndex)] Command > [$($cmdInfo.CustomName)]:`e[0m" # `e[0m resets formatting
                     Write-Host $headerText
                     # 1. EXECUTE THE COMMAND FIRST to get the result
-                    $singleResult = Invoke-CommandTracked -CommandInfo $cmdInfo -CaptureOutput $true
+                    $singleResult = Invoke-CommandTracked -CommandInfo $currentCmdInfoForIter -CaptureOutput $true # Pass the one with correct RuntimeIndex
                     
 
                     # 2. Add the result object to our list for this command list
@@ -2541,7 +2558,9 @@ switch ($Command.ToLower()) {
                     # --- End Sequential Execution ---      #
                     #---------------------------------------#
                 }
-            } # 'try' block closing brace 
+            } # End outer loop for list iterations foreach ($iter in 1..$iterationCount)
+        } # end else block
+    } # 'try' block closing brace 
             catch {
 
                 if ($BreakOnError) {
@@ -2596,60 +2615,74 @@ switch ($Command.ToLower()) {
         } else {
             # Iterate through the list names for which we have results stored
             foreach ($reportListName in $allResultsByList.Keys | Sort-Object) {
-                Write-Host "Command List: [$reportListName]" -ForegroundColor Magenta
+
                 $listResults = $allResultsByList[$reportListName] # Get the list of result objects for this list
 
                 # Handle cases where the list might have been processed but yielded no results
-                # (e.g., list file existed but had no valid command rows)
                 if ($null -eq $listResults) {
-                    # This check is mostly for safety; finally block should always assign the list
                     Write-Host " (Internal state error: Result list is null for '$reportListName')"
                     continue # Skip to the next list name
                 }
                 if ($listResults.Count -eq 0) {
-                    # If Test-Path failed earlier, the key wouldn't be in $allResultsByList,
-                    # so this means the list was processed but had no executable commands.
+                    Write-Host "Command List: [$reportListName]" -ForegroundColor Magenta # Still print header even if empty
                     Write-Host " (List was empty or contained no valid commands to execute)"
                     continue # Skip to the next list name
                 }
 
-                # Iterate through the actual result objects for this list (already sorted in Step 3C/3D)
-                foreach ($result in $listResults) {
-                    # Determine status indicator based on the Status property
-                    $statusIndicator = switch ($result.Status) {
-                        'Success' { "🟢" }
-                        'Failure' { "🔴" }
-                        'Skipped' { "⚪" } # Using white circle for skipped
-                        default   { "❓" } # Unknown status
-                    }
+                # --- MODIFICATION START: Group results and loop by iteration ---
 
-                    # Format the output line using info from the result object
-                    # Include duration if available
-                    $durationString = if ($null -ne $result.Duration) { " ($($result.Duration.TotalSeconds.ToString('N3'))s)" } else { "" }
-                    # Use OriginalIndex from the result object
-                    $outputLine = "$statusIndicator#$($result.OriginalIndex)$durationString > $($result.CommandString)"
+                # Group the results by the RuntimeIndex property
+                $groupedResults = $listResults | Group-Object -Property RuntimeIndex | Sort-Object -Property @{Expression={$_.Name -as [int]}}
 
-                    # Add error details if it failed
-                    if ($result.Status -eq 'Failure' -and $null -ne $result.ErrorRecord) {
-                        # Append error message, handling potential line breaks in the message
-                        $errorMsg = ($result.ErrorRecord.Exception.Message )[0] # Show first line of error
-                        $outputLine += " - Error: $errorMsg"
-                    } elseif ($result.Status -eq 'Skipped') {
-                        $outputLine += " - Skipped" # Explicitly mention skipped
-                    }
+                # Loop through each group (each group represents one full iteration)
+                foreach ($iterGroup in $groupedResults) {
+                    $currentIter = $iterGroup.Name # The RuntimeIndex for this group
 
-                    Write-Host $outputLine
-                } # End foreach result in listResults
-            } # End foreach reportListName
+                    # Construct the header conditionally based on the overall iterationCount
+                    # Assumes $iterationCount variable from the start of 'run' block is accessible here
+                    $headerSuffix = if ($iterationCount -gt 1) { " x$currentIter" } else { "" }
+                    $header = "Command List: [$reportListName]$headerSuffix"
+                    Write-Host $header -ForegroundColor Magenta
+
+                    # Get the actual result objects for this specific iteration
+                    $resultsForThisIteration = $iterGroup.Group
+
+                    # Iterate through the result objects for THIS iteration ONLY
+                    foreach ($result in $resultsForThisIteration) {
+                        # Determine status indicator (logic is the same as before)
+                        $statusIndicator = switch ($result.Status) {
+                            'Success' { "🟢" }
+                            'Failure' { "🔴" }
+                            'Skipped' { "⚪" }
+                            default   { "❓" }
+                        }
+
+                        # Format the output line (logic is the same as before - uses OriginalIndex)
+                        $durationString = if ($null -ne $result.Duration) { " ($($result.Duration.TotalSeconds.ToString('N3'))s)" } else { "" }
+                        # --- Use OriginalIndex for the # display ---
+                        $outputLine = "$statusIndicator#$($result.OriginalIndex)$durationString > $($result.CommandString)"
+
+                        # Add error details if it failed (logic is the same as before)
+                        if ($result.Status -eq 'Failure' -and $null -ne $result.ErrorRecord) {
+                            $errorMsg = ($result.ErrorRecord.Exception.Message)[0] # Show first line of error
+                            $outputLine += " - Error: $errorMsg"
+                        } elseif ($result.Status -eq 'Skipped') {
+                            $outputLine += " - Skipped"
+                        }
+
+                        Write-Host $outputLine
+                    } # End foreach ($result in $resultsForThisIteration)
+
+                } # End foreach ($iterGroup in $groupedResults)
+
+                # --- MODIFICATION END ---
+
+            } # End foreach ($reportListName in $allResultsByList.Keys | Sort-Object)
         } # End else (results exist)
-
         Write-Host "-----------------------------" -ForegroundColor Cyan
-
-    }# End 'run' case
-
+    }
     'help' {
         Show-Help
         exit 0
     }
-
 }
