@@ -94,639 +94,9 @@ param(
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$RemainingArgs
 )
-function Test-IsValidVariableName {
-    param([string]$Name)
-    return (![string]::IsNullOrEmpty($Name)) -and ($Name -match '^[a-zA-Z_][a-zA-Z0-9_-]*$')
-}
-function Get-PowerPathVariableInfo {
-    param(
-        [Parameter(Mandatory = $true)][string]$Path,
-        [Parameter(Mandatory = $true)][int]$PathIndex,
-        [Parameter()][string]$CustomName
-    )
-    if (-not [string]::IsNullOrWhiteSpace($CustomName)) {
-        if (Test-IsValidVariableName -Name $CustomName) {
-            return [PSCustomObject]@{ Name = $CustomName; Type = 'Custom' }
-        }
-    }
-    $folderName = Split-Path -Leaf $Path
-    if ([string]::IsNullOrWhiteSpace($folderName) -or $folderName -eq '\' -or $folderName -eq '/') {
-        $folderName = "Path_$PathIndex"
-    }
-    if ([string]::IsNullOrWhiteSpace($folderName)) {
-        $folderName = "$PathIndex"
-    }
-    if (Test-IsValidVariableName -Name $folderName) {
-        return [PSCustomObject]@{ Name = $folderName; Type = 'FolderName' }
-    }
-    return [PSCustomObject]@{ Name = "$PathIndex"; Type = 'Index' }
-}
-function Get-PowerPathMappings {
-    param([string]$FilePath = $dataFile)
-    $mappings = [System.Collections.Generic.List[object]]::new()
-    if (-not (Test-Path $FilePath)) {
-        return $mappings
-    }
-    try {
-        $fileContent = Get-Content $FilePath -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
-        if (![string]::IsNullOrWhiteSpace($fileContent)) {
-            $csvData = @($fileContent | ConvertFrom-Csv -Delimiter ',' -ErrorAction Stop)
-            if ($null -ne $csvData -and $csvData -isnot [array]) {
-                $csvData = @($csvData)
-            }
-            if ($null -ne $csvData -and $csvData.Count -gt 0) {
-                foreach ($row in $csvData) {
-                    if ($null -ne $row -and $row.PSObject.Properties.Name -contains 'Path' -and -not [string]::IsNullOrWhiteSpace($row.Path)) {
-                        $indexFromFile = $null
-                        if ($row.PSObject.Properties.Name -contains 'Index' -and $row.Index -match '^\d+$') {
-                            $indexFromFile = [int]$row.Index
-                        }
-                        $customName = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
-                        $varInfo = Get-PowerPathVariableInfo -Path $row.Path -PathIndex $indexFromFile -CustomName $customName
-                        if ($mappings.Path -notcontains $row.Path) {
-                            $mappings.Add([PSCustomObject]@{
-                                Index      = $indexFromFile
-                                Path       = $row.Path
-                                CustomName = $customName
-                                VariableInfo = $varInfo
-                            })
-                        }
-                    }
-                }
-            }
-        }
-    } catch {
-        Write-Error "Failed to read or parse '$FilePath'. Error: $($_.Exception.Message)"
-    }
-    return $mappings
-}
-function Set-PowerPathGlobalVariable {
-    param(
-        [Parameter(Mandatory = $true)][PSCustomObject]$Mapping,
-        [Parameter()][string]$Source = "powerpath script"
-    )
-    if ($null -eq $Mapping -or $null -eq $Mapping.VariableInfo -or [string]::IsNullOrEmpty($Mapping.VariableInfo.Name)) {
-        return
-    }
-    $varName = $Mapping.VariableInfo.Name
-    $Path = $Mapping.Path
-    $existingVar = Get-Variable -Scope Global -Name $varName -ErrorAction SilentlyContinue
-    if (-not $existingVar -or $existingVar.Value -eq $Path) {
-        try {
-            Set-Variable -Scope Global -Name $varName -Value $Path -Force -ErrorAction Stop
-        } catch { }
-    }
-}
-function Export-And-Update {
-    param (
-        [System.Collections.Generic.List[object]]$reindexedMappings,
-        [string]$targetDataFile,
-        [switch]$Group
-    )
-    try {
-        # Export reindexed mappings to CSV
-        $reindexedMappings | Select-Object Index, Path, CustomName |
-            Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
-
-        # Update variables for all mappings
-        foreach ($mapping in $reindexedMappings) {
-            $varInfo = Get-PowerPathVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
-            $mappingObj = [PSCustomObject]@{
-                Path = $mapping.Path
-                VariableInfo = $varInfo
-            }
-            Set-PowerPathGlobalVariable -Mapping $mappingObj
-        }
-
-        # Update $global:powerpathMappings for default storage
-        if (-not $Group) {
-            $global:powerpathMappings = $reindexedMappings
-        }
-    } catch {
-        Write-Error "Failed to export/update: $($_.Exception.Message)"
-    }
-}
-function Update-PowerPathLoaderScript {
-    $loaderContent = @'
-# POWERPATH Loader Script - Automatically generated/updated by powerpath.ps1
-$ErrorActionPreference = 'SilentlyContinue'
-$powerpathStorageDir = $PSScriptRoot
-$powerpathCommandDataDir = Join-Path -Path $powerpathStorageDir -ChildPath 'data\commands' # Define command data dir path
-
-
-# Process all CSV files including groups
-$csvFiles = Get-ChildItem -Path $powerpathStorageDir -Filter "pp_list*.csv" | Sort-Object Name
-foreach ($csvFile in $csvFiles) {
-    $powerpathDataFile = $csvFile.FullName
-    if (Test-Path $powerpathDataFile) {
-        try {
-            $fileContent = Get-Content $powerpathDataFile -Raw -ErrorAction SilentlyContinue
-            if (-not [string]::IsNullOrWhiteSpace($fileContent)) {
-                $csvData = $fileContent | ConvertFrom-Csv -ErrorAction Stop
-                if ($null -ne $csvData) {
-                    $i = 1
-                    foreach ($row in $csvData) {
-                        if ($row.PSObject.Properties.Name -contains 'Path' -and -not [string]::IsNullOrWhiteSpace($row.Path)) {
-                            $index = if ($row.PSObject.Properties.Name -contains 'Index') { $row.Index } else { $i }
-                            $customNameValue = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
-                            $resolvedVarName = Get-PowerPathVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
-                            Set-PowerPathGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
-                            $i++
-                        }
-                    }
-                }
-            }
-        } catch { }
-    }
-}
-function Set-PowerPathGlobalCommandVariableFromLoader {
-    param([string]$VarName, [string]$CommandContent, [string]$SourceFile = 'Unknown Command File') # Added SourceFile for context
-
-    if (-not (Test-IsValidVariableNameLoader -Name $VarName)) {
-         Write-Warning "Skipping command: Invalid variable name '$VarName' found in '$SourceFile'."
-         return
-    }
-    if ([string]::IsNullOrWhiteSpace($CommandContent)) {
-         Write-Warning "Skipping command '$VarName': Command content is empty in '$SourceFile'."
-         return
-    }
-
-    # --- Conflict Check (Similar to path version, but checking variable type) ---
-    $existingVar = Get-Variable -Name $VarName -Scope Global -ErrorAction SilentlyContinue
-    $envVarExists = [Environment]::GetEnvironmentVariable($VarName) -ne $null
-    $conflict = $false
-
-    if ($existingVar) {
-        # Check if it's already the exact scriptblock we intend to set or if it's not a scriptblock
-        if ($existingVar.Value -isnot [ScriptBlock] -or $existingVar.Value.ToString() -ne $CommandContent) {
-             # Conflict: Exists but is not the scriptblock we want (different content or different type)
-             Write-Warning "POWERPATH Command variable '$VarName' conflicts with existing PowerShell variable (Type: '$($existingVar.Value.GetType().Name)'). Skipping load from '$SourceFile'."
-             $conflict = $true
-        } else {
-             # It exists and is the same scriptblock content, no action needed
-             Write-Verbose "Skipping command variable '$VarName': Already exists with same content."
-             return
-        }
-    }
-    if ($envVarExists) {
-        # We still load the PS variable but warn about potential ENV var conflict
-        Write-Warning "POWERPATH Command variable '$VarName' conflicts with environment variable '$VarName'. This may cause unexpected behavior."
-    }
-
-    if ($conflict) { return } # Do not proceed if PS variable conflict exists
-    # --- End Conflict Check ---
-
-    # Create new scriptblock variable
-    try {
-        # Create the script block from the stored string content
-        $scriptBlock = [ScriptBlock]::Create($CommandContent)
-        # Set the global variable
-        Set-Variable -Scope Global -Name $VarName -Value $scriptBlock -Force -Option AllScope -ErrorAction Stop
-        # Use Write-Verbose for successful load messages
-        Write-Verbose "Loaded command variable '$VarName' from '$SourceFile'"
-    } catch {
-         Write-Warning "Failed to set POWERPATH command variable '$VarName' from '$SourceFile'. Error: $($_.Exception.Message)"
-    }
-}
-function Test-IsValidVariableNameLoader { 
-    param([string]$Name) 
-    return (![string]::IsNullOrEmpty($Name)) -and ($Name -match '^[a-zA-Z_][a-zA-Z0-9_]*$')
-}
-
-function Get-PowerPathVariableInfoLoader {
-    param([string]$Path, [int]$PathIndex, [string]$CustomName)
-    if (-not [string]::IsNullOrWhiteSpace($CustomName) -and (Test-IsValidVariableNameLoader -Name $CustomName)) { 
-        return $CustomName 
-    }
-    $folderName = Split-Path -Leaf $Path
-    if ([string]::IsNullOrWhiteSpace($folderName) -or $folderName -eq '\' -or $folderName -eq '/') { 
-        $folderName = "Path_$PathIndex" 
-    }
-    if (Test-IsValidVariableNameLoader -Name $folderName) { 
-        return $folderName 
-    } else { 
-        return "$PathIndex" 
-    }
-}
-
-function Set-PowerPathGlobalVariableFromLoader {
-    param([string]$Path, [string]$VarName)
-    if (-not [string]::IsNullOrWhiteSpace($VarName)) {
-        # Check for existing variable with different path
-        $existingVar = Get-Variable -Name $VarName -Scope Global -ErrorAction SilentlyContinue
-        $envVarExists = [Environment]::GetEnvironmentVariable($VarName) -ne $null
-        $psConflict = $false
-        $envConflict = $false
-        if ($existingVar) {
-            if ($existingVar.Value -eq $Path) { 
-                return  # Same path, no action
-            } else {
-                $psConflict = $true
-            }
-        }
-        
-        if ($envVarExists) {
-            $envConflict = $true
-        }
-
-        # Show warnings if conflicts found
-        if ($psConflict -or $envConflict) {
-            if ($psConflict) {
-                Write-Warning "POWERPATH variable '$VarName' conflicts with existing PowerShell variable (Current value: '$($existingVar.Value)'). Skipping."
-            }
-            if ($envConflict) {
-                Write-Warning "POWERPATH variable '$VarName' conflicts with environment variable. This may cause unexpected behavior."
-            }
-            return
-        }
-        # Create new variable
-        try {
-            Set-Variable -Scope Global -Name $VarName -Value $Path -Force -ErrorAction Stop
-        } catch { }
-        #  Write-Warning "Failed to set POWERPATH variable '$VarName'"
-    }
-}
-
-foreach ($csvFile in $csvFiles) {
-    $powerpathDataFile = $csvFile.FullName
-    if (Test-Path $powerpathDataFile) {
-        try {
-            $fileContent = Get-Content $powerpathDataFile -Raw -ErrorAction SilentlyContinue
-            if (-not [string]::IsNullOrWhiteSpace($fileContent)) {
-                $csvData = $fileContent | ConvertFrom-Csv -ErrorAction Stop
-                if ($null -ne $csvData) {
-                    $i = 1
-                    foreach ($row in $csvData) {
-                        if ($row.PSObject.Properties.Name -contains 'Path' -and -not [string]::IsNullOrWhiteSpace($row.Path)) {
-                            $index = if ($row.PSObject.Properties.Name -contains 'Index') { $row.Index } else { $i }
-                            $customNameValue = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
-                            $resolvedVarName = Get-PowerPathVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
-                            Set-PowerPathGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
-                            $i++
-                        }
-                    }
-                }
-            }
-        } catch { }
-    }
-}
-# --- Load Commands ---
-Write-Verbose "Loading PowerPath Commands from '$powerpathCommandDataDir'..." # Added directory path to message
-$commandCsvFiles = Get-ChildItem -Path $powerpathCommandDataDir -Filter "pp_commands*.csv" -File -ErrorAction SilentlyContinue | Sort-Object Name # Added -File parameter
-
-if ($null -eq $commandCsvFiles -or $commandCsvFiles.Count -eq 0) { # Check Count explicitly
-    Write-Verbose "No PowerPath command files found matching 'pp_commands*.csv' in '$powerpathCommandDataDir'."
-} else {
-    Write-Verbose "Found $($commandCsvFiles.Count) command file(s)."
-    foreach ($commandCsvFile in $commandCsvFiles) {
-        $cmdFilePath = $commandCsvFile.FullName
-        Write-Verbose "Processing command file: $($commandCsvFile.Name)"
-        # Use Import-Csv directly inside try/catch for better error handling per file
-        try {
-            $commandCsvData = Import-Csv -Path $cmdFilePath -ErrorAction Stop
-            if ($null -ne $commandCsvData) {
-                # Handle case where CSV has rows but might be empty after filtering/processing
-                $rowCount = 0
-                foreach ($commandRow in $commandCsvData) {
-                    $rowCount++
-                    # Check if required columns CustomName and Path (holding command content) exist and have values
-                    if ($commandRow.PSObject.Properties['CustomName'] -and `
-                        $commandRow.PSObject.Properties['Path'] -and `
-                        -not [string]::IsNullOrWhiteSpace($commandRow.CustomName) -and `
-                        -not [string]::IsNullOrWhiteSpace($commandRow.Path)) { # Check columns have content
-
-                        $cmdName = $commandRow.CustomName
-                        $cmdContent = $commandRow.Path
-
-                        # Call the new function to set the command variable
-                        Set-PowerPathGlobalCommandVariableFromLoader -VarName $cmdName -CommandContent $cmdContent -SourceFile $commandCsvFile.Name
-
-                    } else {
-                        # --- FIX START ---
-                        # Corrected variable interpolation and removed HTML tags
-                        Write-Warning "Skipping row $($rowCount) in '$($commandCsvFile.Name)': Missing or empty 'CustomName' or 'Path' column."
-                        # --- FIX END ---
-                    }
-                }
-                # --- FIX START ---
-                # Corrected variable interpolation and removed HTML tags/extra characters
-                Write-Verbose "Processed $($rowCount) row(s) from '$($commandCsvFile.Name)'."
-                # --- FIX END ---
-            } else {
-                # --- FIX START ---
-                # Corrected variable interpolation
-                Write-Verbose "No data rows found in '$($commandCsvFile.Name)'."
-                # --- FIX END ---
-            }
-        } catch {
-            # Error message seems fine, just ensuring context
-            Write-Warning "Failed to read or process command file '$($commandCsvFile.Name)'. Error: $($_.Exception.Message)"
-        }
-    }
-}
-# --- End Load Commands ---
-$ErrorActionPreference = 'Continue'
-'@
-    try {
-        if (-not (Test-Path $storageDir)) { New-Item -Path $storageDir -ItemType Directory -Force -ErrorAction Stop | Out-Null }
-        Set-Content -Path $loaderScriptPath -Value $loaderContent -Encoding UTF8 -NoNewline -ErrorAction Stop
-    } catch { }
-}
-function Get-FolderSizeBytesRobo {
-    param (
-        [Parameter(Mandatory = $false)]
-        [ValidateScript({Test-Path -LiteralPath $_ -PathType Container})]
-        [string]$LiteralPath
-    )
-
-    $robocopyOutput = robocopy $LiteralPath NULL /L /NJH /BYTES /S /NC /NFL /NDL /MT:12
-
-    $bytesLine = $robocopyOutput | Where-Object { $_ -match "Bytes\s*:" }
-
-    if ($bytesLine -match "Bytes\s*:\s*(\d+)") {
-        return [long]$matches[1]
-    } else {
-        throw "Robocopy could not determine folder size."
-    }
-}
-function Get-FolderSizeBytesFSO {
-    param([string]$Path)
-    try {
-        $fso = New-Object -ComObject Scripting.FileSystemObject
-        $folder = $fso.GetFolder($Path)
-        return $folder.Size
-    } catch {
-        Write-Warning "Error getting size for ${Path}: $($_.Exception.Message)"
-        return -1 
-    }
-}
-function Get-FolderSize {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory=$false)]
-        [string]$Path = (Get-Location).Path
-    )
-
-    try {
-        $fso = New-Object -ComObject Scripting.FileSystemObject
-        $folder = $fso.GetFolder($Path)
-        $sizeBytes = $folder.Size
-
-        # Determine human-readable format
-        if ($sizeBytes -lt 1KB) {
-            $sizeKB = $sizeBytes / 1KB
-            $sizeStr = "{0:N2} KB" -f $sizeKB
-        } 
-        elseif ($sizeBytes -lt 1MB) {
-            $sizeKB = [math]::Round($sizeBytes / 1KB)
-            $sizeStr = "{0} KB" -f $sizeKB
-        } 
-        elseif ($sizeBytes -lt 1GB) {
-            $sizeMB = [math]::Round($sizeBytes / 1MB)
-            $sizeStr = "{0} MB" -f $sizeMB
-        } 
-        else {
-            $sizeGB = [math]::Round($sizeBytes / 1GB)
-            $sizeStr = "{0} GB" -f $sizeGB
-        }
-
-        return $sizeStr
-    }
-    catch {
-        Write-Warning "Failed to get size for folder '$Path'. Error: $($_.Exception.Message)"
-        # Optionally return a specific error string instead of $null
-        return "Error"
-    }
-}
-function Format-FileSize {
-    param (
-        [long]$Size
-    )
-    if ($Size -ge 1TB) { "{0:N2} TB" -f ($Size / 1TB) }
-    elseif ($Size -ge 1GB) { "{0:N2} GB" -f ($Size / 1GB) }
-    elseif ($Size -ge 1MB) { "{0:N2} MB" -f ($Size / 1MB) }
-    elseif ($Size -ge 1KB) { "{0:N0} KB" -f ($Size / 1KB) }
-    else { "{0:N0} B" -f $Size }
-}
-function Update-MasterList {
-    $masterFile = Join-Path $storageDir "pp_masterlist.csv"
-    
-    $groupData = Get-ChildItem -Path $storageDir -Filter "pp_list*.csv" | 
-        Where-Object { 
-            $_.Name -ne 'pp_masterlist.csv' -and 
-            ($_.Name -eq 'pp_list.csv' -or $_.Name -like 'pp_list_*') 
-        } |
-        ForEach-Object {
-            if ($_.Name -eq 'pp_list.csv') {
-                $groupName = 'default'
-            } else {
-                $groupName = $_.BaseName.Substring("pp_list_".Length)
-            }
-
-            $mappings = Get-PowerPathMappings -FilePath $_.FullName
-            [PSCustomObject]@{
-                GroupName = $groupName
-                PathCount = $mappings.Count
-            }
-        }
-
-    $sortedGroups = $groupData | Sort-Object {
-        if ($_.GroupName -eq 'default') { "0" } else { $_.GroupName }
-    }
-
-    $sortedGroups | Export-Csv -Path $masterFile -NoTypeInformation -Force
-    
-    $sortedGroups | Format-Table -AutoSize -Property @(
-        @{Label="Group"; Expression={$_.GroupName}}
-        @{Label="Paths"; Expression={$_.PathCount}}
-    )
-}
-function Format-PowerPathListRow {
-    param(
-        [Parameter(Mandatory=$true)]
-        [int]$Index,
-
-        [Parameter(Mandatory=$true)]
-        [string]$Name,
-
-        [Parameter(Mandatory=$true)]
-        [string]$Size,
-
-        [Parameter(Mandatory=$true)]
-        [string]$Path,
-
-        [Parameter(Mandatory=$true)]
-        [int]$RowNumber,
-
-        [Parameter(Mandatory=$true)]
-        [int]$ColorMode, # 1=None, 2=Simple, 3=Advanced
-
-        [Parameter(Mandatory=$false)]
-        [psobject]$ColorConfig
-    )
-
-    $b = "$([char]0x1b)" # ANSI Escape Sequence Begin
-    $e = "$([char]0x1b)[0m" # ANSI Escape Sequence End (Reset)
-
-    # Determine if columns should be displayed based on config
-    $showSizeColumn = $null -eq $ColorConfig -or $ColorConfig.DisplaySize
-    $showPathColumn = $null -eq $ColorConfig -or $ColorConfig.DisplayPath
-
-    # Define column widths
-    $indexWidth = 2
-    $nameWidth = 13
-    $sizeWidth = 7
-    $pathWidth = 10
-
-    switch ($ColorMode) {
-        1 { # No Color Mode
-             $parts = @(
-            "{0,$indexWidth} " -f $Index
-            "{0,-$nameWidth}" -f $Name
-        )
-        if ($showSizeColumn) { $parts += "{0,-$sizeWidth} " -f $Size }
-        if ($showPathColumn) { $parts += "{0}" -f $Path } # Path takes rest of line
-        return $parts -join "  " # Join with two spaces
-        }
-        default { # Fallback for unexpected ColorMode values
-            if ($showSizeColumn) { $parts += "{0,-$sizeWidth}" -f $Size }
-            if ($showPathColumn) { $parts += "{0}" -f $Path } # Path takes rest of line
-            return $parts -join "  " # Join with two spaces
-        }
-        2 { # Simple Mode
-            if (-not $ColorConfig -or -not $ColorConfig.SimpleColors) { Write-Warning "SimpleColors configuration missing."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path }
-            $rowType = if ($RowNumber % 2 -eq 0) { 'EvenRow' } else { 'OddRow' }
-            $colorCode = $ColorConfig.SimpleColors.$rowType
-            if (-not $colorCode) { Write-Warning "Color code for '$rowType' missing in SimpleColors."; $colorCode = '' } # Fallback
-
-            $indexPart = "{0,$indexWidth}" -f $Index
-            $namePart = "{0,-$nameWidth}  " -f $Name
-            $parts = @($indexPart, $namePart)
-
-            # Conditional parts
-            if ($showSizeColumn) { $parts += "{0,-$sizeWidth}" -f $Size }
-            # Path width applied for consistency when shown
-            if ($showPathColumn) { $parts += "{0,-$pathWidth}" -f $Path }
-
-            # Join the selected parts with the separator
-            $content = $parts -join " | "
-
-            # Apply color to the whole joined string
-            return "$b[${colorCode}m$content$e"
-        }
-        3 { # Advanced Mode
-            if (-not $ColorConfig -or -not $ColorConfig.AdvancedColors) { Write-Warning "AdvancedColors configuration missing."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path }
-            $rowType = if ($RowNumber % 2 -eq 0) { 'EvenRow' } else { 'OddRow' }
-            $colors = $ColorConfig.AdvancedColors.$rowType
-            if (-not $colors) { Write-Warning "Color object for '$rowType' missing in AdvancedColors."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path } # Fallback
-
-            # Get individual colors, providing fallbacks if keys are missing
-            $c1 = $colors.PSObject.Properties['Index'].Value # Index Color
-            $c2 = $colors.PSObject.Properties['Name'].Value  # Name Color
-            $c3 = $colors.PSObject.Properties['Size'].Value  # Size Color
-            $c4 = $colors.PSObject.Properties['Path'].Value  # Path Color
-
-            # Build the colored string segment by segment
-            $indexProperty = $colors.PSObject.Properties['Index']
-            $c1 = if ($null -ne $indexProperty) { $indexProperty.Value } else { $null }
-
-            $nameProperty = $colors.PSObject.Properties['Name']
-            $c2 = if ($null -ne $nameProperty) { $nameProperty.Value } else { $null }
-
-            $c3 = $null # Initialize to null
-            if ($showSizeColumn) {
-                $sizeProperty = $colors.PSObject.Properties['Size']
-                if ($null -ne $sizeProperty) {
-                    $c3 = $sizeProperty.Value
-                }
-                # If $sizeProperty is null, $c3 remains $null from initialization
-            }            
-            $c4 = $null # Initialize to null
-            if ($showPathColumn) {
-                $pathProperty = $colors.PSObject.Properties['Path']
-                if ($null -ne $pathProperty) {
-                    $c4 = $pathProperty.Value
-                }
-                # If $pathProperty is null, $c4 remains $null from initialization
-            }
-            $parts = @()
-
-            # Index part
-            $indexContent = "{0,$indexWidth} " -f $Index
-            $parts += if ($c1) { "$b[${c1}m${indexContent}$e" } else { $indexContent }
-
-            # Name part
-            $nameContent = " {0,-$nameWidth}  " -f $Name
-            $parts += if ($c2) { "$b[${c2}m${nameContent}$e" } else { $nameContent }
-
-            # Size part
-            if ($showSizeColumn) {
-                $sizeContent = "  {0,-$sizeWidth}" -f $Size
-                $parts += if ($c3) { "$b[${c3}m${sizeContent}$e" } else { $sizeContent }
-            }
-
-            # Path part
-            if ($showPathColumn) {
-                $pathContent = " {0,-$pathWidth}" -f $Path
-
-                $userHome = [Environment]::GetFolderPath('UserProfile')
-                $maskedPath = $pathContent -replace [regex]::Escape($userHome), "~"
-
-                # $parts += if ($c4) { "$b[${c4}m${pathContent}  $e" } else { $pathContent }
-                $parts += if ($c4) { "$b[${c4}m${maskedPath}  $e" } else { $maskedPath }
-
-                
-            }
-
-            return $parts -join "" # Concatenate colored parts directly
-            }
-    }
-}
-
-#region #---Import Modules---# 
-$helpModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\help'
-$helpModulePath = Join-Path -Path $helpModuleDir -ChildPath 'PP.Help.psm1'
-$executionModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\PowerPath'
-$executionModulePath = Join-Path -Path $executionModuleDir -ChildPath 'PP.Execution.psm1'
-Import-Module -Name $helpModulePath -Force -ErrorAction Continue
-Import-Module -Name $executionModulePath -Force -Scope Global -ErrorAction Stop
-#endregion #---Import Modules---#
-
-#region #---Parameter Parsing and Initial Behavior---# 
-# --- 1. Handle Help Switch FIRST ---
-if ($PSCmdlet.ParameterSetName -eq 'HelpSwitch') {
-
-    if ($RemainingArgs -and $RemainingArgs[0] -eq 'web') {
-       Start-Process 'https://github.com/black-ether'
-       exit
-    } else {
-    Show-Help
-       exit
-    }
-}
-
-# --- 2. Handle Default Action (No Command Provided) ---
-if ($PSCmdlet.ParameterSetName -eq 'Default' -and -not $PSBoundParameters.ContainsKey('Command')) {
-    Show-MinimalHelp
-    exit
-}
-
-# --- 3. Handle 'ls' Alias ---
-if ($PSBoundParameters.ContainsKey('Command') -and $Command -eq 'ls') {
-    $Command = 'List'
-}
-#endregion #---Parameter Parsing and Initial Behavior---#
 
 #region #---Script Initialization and Configuration---# 
-# --- Core Application Settings ---
-Set-Variable -Name 'appName' -Value 'PowerPath' -Option ReadOnly -Description 'Application name used for file naming and messages'
-$storageDir = $PSScriptRoot
-# --- File/Directory Definitions ---
-$dataFile = Join-Path -Path $storageDir -ChildPath "pp_list.csv"
-$loaderScriptPath = Join-Path -Path $storageDir -ChildPath "pp_loader.ps1"
-# --- Command Data Storage ---
-$commandDataDir = Join-Path -Path $storageDir -ChildPath 'data\commands' # Note: Using '\' for Join-Path compatibility
-$defaultCommandFile = Join-Path -Path $commandDataDir -ChildPath "pp_commands.csv"
+. (Join-Path -Path $PSScriptRoot -ChildPath 'pp_globals.ps1')
 $script:StopPPRun = $false
 
 $configFileName = "pp_settings.json"
@@ -785,6 +155,40 @@ if ($configFilePath -and (Test-Path $configFilePath)) {
 }
 #endregion #---Script Initialization and Configuration---# 
 
+#region #---Parameter Parsing and Initial Behavior---# 
+# --- 1. Handle Help Switch FIRST ---
+if ($PSCmdlet.ParameterSetName -eq 'HelpSwitch') {
+
+    if ($RemainingArgs -and $RemainingArgs[0] -eq 'web') {
+       Start-Process 'https://github.com/black-ether'
+       exit
+    } else {
+    Show-Help
+       exit
+    }
+}
+
+# --- 2. Handle Default Action (No Command Provided) ---
+if ($PSCmdlet.ParameterSetName -eq 'Default' -and -not $PSBoundParameters.ContainsKey('Command')) {
+    Show-MinimalHelp
+    exit
+}
+
+# --- 3. Handle 'ls' Alias ---
+if ($PSBoundParameters.ContainsKey('Command') -and $Command -eq 'ls') {
+    $Command = 'List'
+}
+#endregion #---Parameter Parsing and Initial Behavior---#
+
+#region #---Import Modules---# 
+$helpModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\help'
+$helpModulePath = Join-Path -Path $helpModuleDir -ChildPath 'PP.Help.psm1'
+$executionModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\PowerPath'
+$executionModulePath = Join-Path -Path $executionModuleDir -ChildPath 'PP.Execution.psm1'
+Import-Module -Name $helpModulePath -Force -ErrorAction Continue
+Import-Module -Name $executionModulePath -Force -Scope Global -ErrorAction Stop
+#endregion #---Import Modules---#
+
 #region #---Global State Initialization and Directory Setup---#
 $global:powerpathMappings = Get-PowerPathMappings
 if (-not (Test-Path variable:global:PowerPathSizeCache)) {
@@ -794,20 +198,21 @@ if (-not (Test-Path variable:global:PowerPathSizeCache)) {
 # Ensure data directory exists if adding command data
 if ($Command -eq 'Add' -and $PSCmdlet.ParameterSetName -eq 'AddCommand') {
     # For adding commands, ensure the command data directory exists
-    if (-not (Test-Path $commandDataDir)) {
+    if (-not (Test-Path $Global:PowerPath_CommandDataDir)) {
         try {
-            Write-Verbose "Creating data directory: $commandDataDir"
-            New-Item -Path $commandDataDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+            Write-Verbose "Creating data directory: $Global:PowerPath_CommandDataDir"
+            New-Item -Path $Global:PowerPath_CommandDataDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
         } catch {
-            Write-Error "Failed create directory '$commandDataDir'. Error: $($_.Exception.Message)"
+            Write-Error "Failed create directory '$Global:PowerPath_CommandDataDir'. Error: $($_.Exception.Message)"
             exit 1 # Stop if we can't create the needed directory
         }
     }
 }
 
 # Update Loader Script (Keep original condition for now - may need changes later)
-if ($Command -in 'add', 'add2', 'remove', 'rename', 'help') {
-    Update-PowerPathLoaderScript
+if (($Command -in 'add', 'remove', 'rename') -and (-not ($env:PP_IS_NESTED_RUN -eq 'true'))) {
+    Write-Debug "DEBUG: Calling global:Update-PowerPathLoaderScript (Top Level)"
+    Update-PowerPathLoaderScript -StorageDirParam $Global:PowerPath_StorageDir -LoaderScriptPathParam $Global:PowerPath_LoaderScriptPath
 }
 #endregion #---Global State Initialization and Directory Setup---#
 
@@ -844,18 +249,18 @@ switch ($Command.ToLower()) {
             $groupNameForMsg = $null # For user message
             if ($PSBoundParameters.ContainsKey('Group')) {
                 $groupNameForMsg = $Group # Keep original casing for message
-                $targetCommandFile = Join-Path $commandDataDir "pp_commands_$($Group.ToLower()).csv"
+                $targetCommandFile = Join-Path $Global:PowerPath_CommandDataDir "pp_commands_$($Group.ToLower()).csv"
             } else {
-                $targetCommandFile = $defaultCommandFile # Use default file path defined earlier
+                $targetCommandFile = $Global:PowerPath_DefaultCommandFile # Use default file path defined earlier
             }
             Write-Debug "Target command file: $targetCommandFile"
 
             # 3. Prepare Command Record for CSV (Using Index, Path, CustomName columns)
             $commandContentString = $commandScriptBlock.ToString()
             $commandRecord = [PSCustomObject]@{
-                Index      = 0 # Placeholder - Index isn't managed on simple append yet
-                Path       = $commandContentString # Store command content string in 'Path' column
-                CustomName = $commandVarName       # Store variable name in 'CustomName' column
+                Index            = 0
+                CommandScript    = $commandContentString
+                CustomName       = $commandVarName    # variable name in 'CustomName' column
             }
 
             # 4. Check if File Exists and Append/Create
@@ -865,7 +270,7 @@ switch ($Command.ToLower()) {
             if (-not $fileExists) {
                 Write-Verbose "Command file '$targetCommandFile' not found, creating with headers."
                 # Ensure directory exists (already done by Step 2 check, but safe)
-                if (-not (Test-Path $commandDataDir)) { New-Item -Path $commandDataDir -ItemType Directory -Force | Out-Null }
+                if (-not (Test-Path $Global:PowerPath_CommandDataDir)) { New-Item -Path $Global:PowerPath_CommandDataDir -ItemType Directory -Force | Out-Null }
                 @($commandRecord) | Export-Csv -Path $targetCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
             } else {
                 # File exists, append the new record
@@ -887,7 +292,7 @@ switch ($Command.ToLower()) {
                     if ($foundIndex -ge 0) {
                         # --- Overwrite existing entry ---
                         Write-Verbose "Found existing command '$($commandRecord.CustomName)' at index $foundIndex. Overwriting."
-                        $existingData[$foundIndex].Path = $commandRecord.Path
+                        $existingData[$foundIndex].CommandScript = $commandRecord.CommandScript
             
                         # Write the entire modified data back, overwriting the file
                         $existingData | Export-Csv -Path $targetCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
@@ -999,14 +404,15 @@ switch ($Command.ToLower()) {
 
         # --- Determine target file and load mappings ---
         if ($PSBoundParameters.ContainsKey('Group')) {
-            $targetDataFile = Join-Path $storageDir "pp_list_$($Group.ToLower()).csv"
+            $targetDataFile = Join-Path $Global:PowerPath_StorageDir "pp_list_$($Group.ToLower()).csv"
             $mappings = [System.Collections.Generic.List[object]]@(Get-PowerPathMappings -FilePath $targetDataFile)
         } else {
-            $targetDataFile = $dataFile
+            $targetDataFile = $Global:PowerPath_DataFile
             if ($null -eq $global:powerpathMappings) {
                 $global:powerpathMappings = [System.Collections.Generic.List[object]]::new()
             }
-            $mappings = $global:powerpathMappings
+            $mappings = [System.Collections.Generic.List[object]]@(Get-PowerPathMappings -FilePath $targetDataFile) # Or use $Global:PowerPath_DataFile, since they are equal here
+
         }
         if (-not $mappings) { $mappings = [System.Collections.Generic.List[object]]::new() }
         if (-not ($mappings -is [System.Collections.Generic.List[object]])) {
@@ -1040,7 +446,7 @@ switch ($Command.ToLower()) {
                 }
 
                 # Export and update variables
-                Export-And-Update -reindexedMappings $reindexedMappings -targetDataFile $targetDataFile -Group:$PSBoundParameters.ContainsKey('Group')
+                Set-PowerPathList -reindexedMappings $reindexedMappings -targetDataFile $targetDataFile -Group:$PSBoundParameters.ContainsKey('Group')
 
                 # Output success message
                 $groupMsg = if ($PSBoundParameters.ContainsKey('Group')) { " to group '$Group'" } else { " to your saved paths" }
@@ -1059,7 +465,7 @@ switch ($Command.ToLower()) {
                 }
                 $nameMsg = if ($customNameToStore) { " with name '$customNameToStore'" } else { "" }
                 $userHome = [Environment]::GetFolderPath('UserProfile')
-                $fileMsgBase = if ($PSBoundParameters.ContainsKey('Group')) { $targetDataFile } else { $dataFile }
+                $fileMsgBase = if ($PSBoundParameters.ContainsKey('Group')) { $targetDataFile } else { $Global:PowerPath_DataFile }
                 $maskedFile = $fileMsgBase -replace [regex]::Escape($userHome), "~"
 
                 Write-Host "Added: $pathDesc$nameMsg$groupMsg (File: '$maskedFile')"
@@ -1077,8 +483,7 @@ switch ($Command.ToLower()) {
             if ($isReinterpretingPathAsName) { $warningMessageBase += " (Current Directory)" } # Clarify if needed
             $warningMessage = "$warningMessageBase already exists in $groupMsg."
 
-            # Check if a NEW name was provided (either positionally or via reinterpretation)
-            # AND it's different from the existing one
+            # Check if a NEW name was provided 
             $nameProvided = $PSBoundParameters.ContainsKey('Name') -or $isReinterpretingPathAsName
             if ($nameProvided -and $existingMapping.CustomName -ne $customNameToStore) {
                 Write-Warning "$warningMessage Updating assigned name to '$customNameToStore'."
@@ -1097,7 +502,7 @@ switch ($Command.ToLower()) {
                 }
 
                 # Export and update variables
-                Export-And-Update -reindexedMappings $reindexedMappings -targetDataFile $targetDataFile -Group:$PSBoundParameters.ContainsKey('Group')
+                Set-PowerPathList -reindexedMappings $reindexedMappings -targetDataFile $targetDataFile -Group:$PSBoundParameters.ContainsKey('Group')
 
             } else {
                 Write-Warning $warningMessage
@@ -1116,7 +521,7 @@ switch ($Command.ToLower()) {
         if ($PSBoundParameters.ContainsKey('CommandGroupFilter')) {
             # --- Handle -cg parameter: Find the SPECIFIC group file ---
             $groupToList = $CommandGroupFilter.ToLower()
-            $specificFile = Join-Path $commandDataDir "pp_commands_$($groupToList).csv"
+            $specificFile = Join-Path $Global:PowerPath_CommandDataDir "pp_commands_$($groupToList).csv"
             Write-Host "Processing Group: $CommandGroupFilter" -ForegroundColor Green
             # Try to get the specific file object
             try {
@@ -1135,11 +540,11 @@ switch ($Command.ToLower()) {
             }
         } else {
             # --- Handle NO -cg parameter: Find ALL *.csv files ---
-            Write-Debug "Listing commands from all files in '$commandDataDir'."
-            $foundFiles = @(Get-ChildItem -Path $commandDataDir -Filter *.csv -File -ErrorAction SilentlyContinue)
+            Write-Debug "Listing commands from all files in '$Global:PowerPath_CommandDataDir'."
+            $foundFiles = @(Get-ChildItem -Path $Global:PowerPath_CommandDataDir -Filter *.csv -File -ErrorAction SilentlyContinue)
             if ($null -eq $foundFiles -or $foundFiles.Count -eq 0) {
                 # Handle case where NO *.csv files are found at all
-                 Write-Host "No command files (*.csv) found in '$commandDataDir'." -ForegroundColor Yellow
+                 Write-Host "No command files (*.csv) found in '$Global:PowerPath_CommandDataDir'." -ForegroundColor Yellow
                  $global:LastListedPaths = $null
                  $global:PowerPathLastListedSourceFile = $null
                  $global:LastListSource = $null
@@ -1201,14 +606,14 @@ switch ($Command.ToLower()) {
             foreach ($row in @($commandDataRaw)) {
                 # Validate that required columns exist AND contain non-whitespace data
                 $props = $row.PSObject.Properties.Name
-                if (($props -contains 'Path') -and ($props -contains 'CustomName') `
-                    -and (-not [string]::IsNullOrWhiteSpace($row.Path)) `
+                if (($props -contains 'CommandScript') -and ($props -contains 'CustomName') `
+                    -and (-not [string]::IsNullOrWhiteSpace($row.CommandScript)) `
                     -and (-not [string]::IsNullOrWhiteSpace($row.CustomName))) {
 
                     # Create the command object, add the sequential index and the SourceFile
                     $processedCommandData.Add([PSCustomObject]@{
                         Index      = $currentIndex           # Use the sequential 1-based index across all files
-                        Path       = $row.Path.Trim()        # Command content string (Trim potential whitespace)
+                        CommandScript       = $row.CommandScript.Trim()        # Command content string (Trim potential whitespace)
                         CustomName = $row.CustomName.Trim()   # Variable name (Trim potential whitespace)
                         SourceFile = $currentFilePath       # <<-- ADDED SourceFile Property
                     })
@@ -1216,7 +621,7 @@ switch ($Command.ToLower()) {
                 } else {
                     # Report skipped rows due to missing/empty required data
                     $missing = @()
-                    if (-not ($props -contains 'Path') -or [string]::IsNullOrWhiteSpace($row.Path)) { $missing += "'Path'" }
+                    if (-not ($props -contains 'CommandScript') -or [string]::IsNullOrWhiteSpace($row.CommandScript)) { $missing += "'CommandScript'" }
                     if (-not ($props -contains 'CustomName') -or [string]::IsNullOrWhiteSpace($row.CustomName)) { $missing += "'CustomName'" }
                     Write-Warning "Skipping row in '$currentFilePath' due to missing or empty required column(s): $($missing -join ', ')."
                 }
@@ -1227,7 +632,7 @@ switch ($Command.ToLower()) {
         if ($processedCommandData.Count -eq 0) {
             # Construct a message indicating the scope (specific group or all files)
             $scopeMsg = if ($PSBoundParameters.ContainsKey('CommandGroupFilter')) { "group '$CommandGroupFilter'" } else { 'any *.csv command file' }
-            Write-Host "No valid commands found in $scopeMsg within '$commandDataDir'." -ForegroundColor Yellow
+            Write-Host "No valid commands found in $scopeMsg within '$Global:PowerPath_CommandDataDir'." -ForegroundColor Yellow
             # Clear globals since nothing was listed
             $global:LastListedPaths = $null
             $global:PowerPathLastListedSourceFile = $null
@@ -1295,7 +700,7 @@ switch ($Command.ToLower()) {
             # Format existing columns
             $indexStr = $commandRow.Index.ToString().PadLeft($indexWidth)
             $nameStr = $commandRow.CustomName.PadRight($nameWidth)
-            $contentStr = $commandRow.Path
+            $contentStr = $commandRow.CommandScript
 
             # Format the NEW List column
             $listNameStr = $listName.PadRight($listWidth)
@@ -1363,14 +768,14 @@ switch ($Command.ToLower()) {
         }
         
         if ($All) {
-            Update-MasterList
+            Update-MasterList -StorageDirectory $Global:PowerPath_StorageDir
             break
         }
 
         $targetDataFile = if ($Group) {
-            Join-Path $storageDir "pp_list_$($Group.ToLower()).csv"
+            Join-Path $Global:PowerPath_StorageDir "pp_list_$($Group.ToLower()).csv"
         } else {
-            $dataFile
+            $Global:PowerPath_DataFile
         }
         $mappings = Get-PowerPathMappings -FilePath $targetDataFile
         $global:LastListedPaths = $mappings
@@ -1484,33 +889,64 @@ switch ($Command.ToLower()) {
         Write-Debug "DEBUG: Remove command detected. Set: $($PSCmdlet.ParameterSetName)"
 
         if ($Index -le 0) { Write-Error "Invalid index"; break }
-        
+
         # ---=== PRE-CHECKS ===---
-        # 1. Check if the last list operation was actually 'powerpath list'
+        # 1. Check if the last list operation was actually 'powerpath list' or 'powerpath list -lc'
         $validSources = @('powerpath', 'powerpath_commands') # Define valid sources
-        if ($global:LastListSource -notin $validSources) {
+        if ($null -eq $global:LastListSource -or $global:LastListSource -notin $validSources) { # Added $null check
             Write-Error "Cannot remove item. Last list source was '$($global:LastListSource)' (expected 'powerpath' or 'powerpath_commands'). Run 'pp list' or 'pp list -lc' first."
-            break # Use break for consistency
+            break
         }
         # Store whether we're removing a path or command
         $removalType = $global:LastListSource
         Write-Debug "Removal type: $removalType"
 
         # 2. Check if the list and source file info exist
-        if ($null -eq $global:LastListedPaths -or $global:LastListedPaths.Count -eq 0 -or -not $global:PowerPathLastListedSourceFile) { # UPDATED Check
-            Write-Error "No valid 'powerpath list' data found. Run 'pp list' again."
-            return
+        if ($null -eq $global:LastListedPaths -or $global:LastListedPaths.Count -eq 0 -or ($removalType -eq 'powerpath' -and (-not $global:PowerPathLastListedSourceFile))) {
+            Write-Error "No valid list data found from the previous 'pp list' command. Run 'pp list' or 'pp list -lc' again."
+            break # Changed from return to break for consistency
         }
-        # Get the source file and the list content from globals
-        # $targetDataFile = $global:PowerPathLastListedSourceFile
+        # Get the list content from globals
         $mappings = [System.Collections.Generic.List[object]]@($global:LastListedPaths)
-        
+
         # Check Index validity against the retrieved list
-        if ($Index -gt $mappings.Count) { Write-Error "Index $Index out of range. List contains $($mappings.Count) items."; break } # Improved message
+        if ($Index -gt $mappings.Count) { Write-Error "Index $Index out of range. List contains $($mappings.Count) items."; break }
 
         # Find the specific item to remove from the list based on Index
         $mappingToRemove = $mappings | Where-Object { $_.Index -eq $Index } | Select-Object -First 1
-        if ($null -eq $mappingToRemove) { Write-Error "Could not find item for index $Index in the last listed results."; break } # Improved message, Safety check
+        if ($null -eq $mappingToRemove) { Write-Error "Could not find item for index $Index in the last listed results."; break }
+
+        # --- Get key details from the mapping to remove ---
+        $nameToRemove = $null # Initialize
+        if ($mappingToRemove.PSObject.Properties.Name -contains 'CustomName') {
+            $nameToRemove = $mappingToRemove.CustomName
+        } else {
+            # This is unlikely if List commands populate CustomName, but good safeguard
+            Write-Error "Remove Error: Mapping object for Index $Index is missing 'CustomName' property."
+            break
+        }
+
+        $contentToRemove = $null # Will hold path string or scriptblock string
+        if ($removalType -eq 'powerpath_commands') {
+            # For commands, the 'content' to match is the script block string
+            if ($mappingToRemove.PSObject.Properties.Name -contains 'CommandScript') {
+                $contentToRemove = $mappingToRemove.CommandScript
+            } else {
+                Write-Error "Remove Error: Command mapping object for '$nameToRemove' (Index $Index) is missing 'CommandScript' property."
+                break
+            }
+        } else { # Assumes 'powerpath'
+            # For paths, the 'content' to match is the file system path string
+            if ($mappingToRemove.PSObject.Properties.Name -contains 'Path') {
+                $contentToRemove = $mappingToRemove.Path
+            } else {
+                Write-Error "Remove Error: Path mapping object for '$nameToRemove' (Index $Index) is missing 'Path' property."
+                break
+            }
+        }
+        # Initial Debug Log - uses correctly derived values
+        Write-Debug "Details identified for removal: Content='$contentToRemove', CustomName='$nameToRemove'"
+        # --- End Get key details ---
 
         # ---=== Determine the Correct Target Data File ===---
         # Initialize variable to hold the single target file path
@@ -1520,44 +956,44 @@ switch ($Command.ToLower()) {
             # --- Handling Command Removal ---
             # Check if the mapping object has the SourceFile property we added earlier
             if ($mappingToRemove.PSObject.Properties.Name -contains 'SourceFile' -and (-not [string]::IsNullOrWhiteSpace($mappingToRemove.SourceFile))) {
-                 # Get the specific file path from the mapping object
-                 $targetDataFile = $mappingToRemove.SourceFile
-                 Write-Debug "Targeting specific command file based on SourceFile property: $targetDataFile"
+                # Get the specific file path from the mapping object
+                $targetDataFile = $mappingToRemove.SourceFile
+                Write-Debug "Targeting specific command file based on SourceFile property: $targetDataFile"
 
-                 # Extra Check: Ensure the determined file actually exists before proceeding
-                 if (-not (Test-Path $targetDataFile -PathType Leaf)) {
-                     Write-Error "The source file '$targetDataFile' for index $Index no longer exists or is not a file. Cannot remove command."
-                     break
-                 }
+                # Extra Check: Ensure the determined file actually exists before proceeding
+                if (-not (Test-Path $targetDataFile -PathType Leaf)) {
+                    Write-Error "The source file '$targetDataFile' for index $Index no longer exists or is not a file. Cannot remove command."
+                    break
+                }
             } else {
-                 # This should not happen if 'pp ls -lc' ran correctly, but added as a safeguard
-                 Write-Error "Could not determine the source file for command index $Index. The 'SourceFile' property is missing or empty in the last list results. Please run 'pp ls -lc' again."
-                 break
+                # This should not happen if 'pp ls -lc' ran correctly, but added as a safeguard
+                Write-Error "Could not determine the source file for command index $Index. The 'SourceFile' property is missing or empty in the last list results. Please run 'pp ls -lc' again."
+                break
             }
         } elseif ($removalType -eq 'powerpath') {
-             # --- Handling Path Removal (Original Logic) ---
-             # Use the single path stored in the global (as set by 'pp ls')
-             $targetDataFile = $global:PowerPathLastListedSourceFile
-             Write-Debug "Targeting path list file: $targetDataFile"
+            # --- Handling Path Removal (Original Logic) ---
+            # Use the single path list file stored in the global (as set by 'pp ls')
+            $targetDataFile = $global:PowerPathLastListedSourceFile
+            Write-Debug "Targeting path list file: $targetDataFile"
 
-             # Extra Check: Ensure the path list file exists
-             if (-not (Test-Path $targetDataFile -PathType Leaf)) {
-                  Write-Error "The source path list file '$targetDataFile' could not be found or is not a file. Cannot remove path."
-                  break
-             }
+            # Extra Check: Ensure the path list file exists
+            if (-not (Test-Path $targetDataFile -PathType Leaf)) {
+                Write-Error "The source path list file '$targetDataFile' could not be found or is not a file. Cannot remove path."
+                break
+            }
         } else {
-             # This case should be caught by the initial $validSources check, but included for robustness
-             Write-Error "Internal error: Unknown removal type '$removalType'."
-             break
+            # This case should be caught by the initial $validSources check, but included for robustness
+            Write-Error "Internal error: Unknown removal type '$removalType'."
+            break
         }
         # ---=== End Target Data File Determination ===---
+
+        # Wrap core logic in Try/Catch for better error handling
         try {
-            $remainingMappings = $mappings | Where-Object { $_.Index -ne $Index }
-        
             # --- Determine Variable Name and Remove Associated Global Variable ---
             $varNameToRemove = $null # Initialize
             $removedItemDisplay = "[Name Error]" # Fallback for final message
-        
+
             # Determine name based on removal type
             if ($removalType -eq 'powerpath_commands') {
                 $varNameToRemove = $mappingToRemove.CustomName
@@ -1572,81 +1008,71 @@ switch ($Command.ToLower()) {
                 }
                 # If VariableInfo didn't work, try CustomName as fallback for paths
                 elseif (-not [string]::IsNullOrWhiteSpace($mappingToRemove.CustomName)) {
-                     $varNameToRemove = $mappingToRemove.CustomName
-                     $removedItemDisplay = "'$($varNameToRemove)' (CustomName)" # Indicate it was custom name
-                     Write-Warning "Using CustomName as fallback variable name for path Index $Index."
+                    $varNameToRemove = $mappingToRemove.CustomName
+                    $removedItemDisplay = "'$($varNameToRemove)' (CustomName)" # Indicate it was custom name
+                    Write-Warning "Using CustomName as fallback variable name for path Index $Index."
                 }
                 # If still no name, try deriving from path (last resort)
-                 elseif (-not [string]::IsNullOrWhiteSpace($mappingToRemove.Path)) {
-                     $derivedVarInfo = Get-PowerPathVariableInfo -Path $mappingToRemove.Path -PathIndex $mappingToRemove.Index -CustomName $null # Call function to derive
-                     if ($derivedVarInfo -and -not [string]::IsNullOrWhiteSpace($derivedVarInfo.Name)) {
-                          $varNameToRemove = $derivedVarInfo.Name
-                          $removedItemDisplay = "'$($mappingToRemove.Path)' (Derived Name: $varNameToRemove)" # Show path and derived name
-                          Write-Warning "Could not find VariableInfo.Name or CustomName for path Index $Index. Using derived name '$varNameToRemove'."
-                     }
-                 }
-            }
-        
-            # Now, only if we successfully determined a name, try to remove the variable
-            if (-not [string]::IsNullOrWhiteSpace($varNameToRemove)) {
-                if (Test-IsValidVariableName -Name $varNameToRemove) { # Ensure name is valid before using with Get/Remove-Variable
-                     $existingVar = Get-Variable -Scope Global -Name $varNameToRemove -ErrorAction SilentlyContinue
-                     if ($null -ne $existingVar) {
-                         # For paths, maybe retain the original check comparing value? For commands, definitely remove if exists.
-                         # Let's simplify: Remove if it exists for both types for now.
-                         Write-Debug "Removing global variable '$varNameToRemove'."
-                         Remove-Variable -Scope Global -Name $varNameToRemove -Force -ErrorAction SilentlyContinue
-                     } else {
-                         Write-Debug "Global variable '$varNameToRemove' not found, no need to remove."
-                     }
-                } else {
-                     Write-Warning "Determined variable name '$varNameToRemove' is invalid. Skipping removal."
+                elseif (-not [string]::IsNullOrWhiteSpace($mappingToRemove.Path)) { # CORRECT: Use .Path for paths
+                    $derivedVarInfo = Get-PowerPathVariableInfo -Path $mappingToRemove.Path -PathIndex $mappingToRemove.Index -CustomName $null # CORRECT: Use .Path
+                    if ($derivedVarInfo -and -not [string]::IsNullOrWhiteSpace($derivedVarInfo.Name)) {
+                        $varNameToRemove = $derivedVarInfo.Name
+                        $removedItemDisplay = "'$($mappingToRemove.Path)' (Derived Name: $varNameToRemove)" # CORRECT: Use .Path
+                        Write-Warning "Could not find VariableInfo.Name or CustomName for path Index $Index. Using derived name '$varNameToRemove'."
+                    }
                 }
-            } else {
-                 Write-Warning "Could not determine a variable name for index $Index to remove."
-            }
-            
-            # Reindex the remaining entries
-            $reindexedMappings = [System.Collections.Generic.List[object]]::new()
-            $currentIndex = 1
-            foreach ($mapping in ($remainingMappings | Sort-Object Path)) {
-                $reindexedMappings.Add([PSCustomObject]@{
-                    Index        = $currentIndex
-                    Path         = $mapping.Path
-                    CustomName   = $mapping.CustomName
-                })
-                $currentIndex++
             }
 
-            # Save to the target file
-            $pathToRemove = $mappingToRemove.Path
-            $nameToRemove = $mappingToRemove.CustomName
-            Write-Debug "Details identified for removal: Path='$pathToRemove', CustomName='$nameToRemove' from File='$targetDataFile'"
-    
+            # Now, only if we successfully determined a name, try to remove the variable
+            if (-not [string]::IsNullOrWhiteSpace($varNameToRemove)) {
+                $existingVar = Get-Variable -Scope Global -Name $varNameToRemove -ErrorAction SilentlyContinue
+                    if ($null -ne $existingVar) {
+                        Write-Debug "Removing global variable '$varNameToRemove'."
+                        Remove-Variable -Scope Global -Name $varNameToRemove -Force -ErrorAction SilentlyContinue
+                    } else {
+                        Write-Debug "Global variable '$varNameToRemove' not found, no need to remove."
+                    }
+            } else {
+                Write-Warning "Could not determine a variable name for index $Index to remove."
+            }
+            # --- End Variable Removal ---
+
             # --- Read, Filter, Re-index (if needed), and Save the specific Target File Conditionally ---
             try {
                 # Read the current content ONLY from the specific target file
                 $targetFileContent = @() # Default to empty array
                 if (Test-Path $targetDataFile -PathType Leaf) {
                     try {
+                        # Use -Delimiter ',' explicitly if needed, though usually auto-detected
                         $importedData = Import-Csv -Path $targetDataFile -ErrorAction Stop
                         if ($null -ne $importedData) { $targetFileContent = @($importedData) }
                     } catch {
                         Write-Error "Remove: Failed to read or parse target file '$targetDataFile'. Error: $($_.Exception.Message)"
-                        break # Exit if file cannot be read/parsed
+                        # Use 'continue' to skip to the next top-level command in the switch, or 'return'/'exit' if fatal
+                        break
                     }
                 } else {
+                    # If file doesn't exist, there's nothing to remove from it. Content remains empty.
                     Write-Warning "Remove: Target file '$targetDataFile' not found or is not a file. Assuming empty."
-                    # If file doesn't exist, content remains empty, save logic below will effectively clear/create empty.
                 }
 
-                # Filter the content read *FROM THE FILE*, excluding the row where Path AND CustomName match
-                $contentToSave = $targetFileContent | Where-Object { -not ($_.Path -eq $pathToRemove -and $_.CustomName -eq $nameToRemove) }
-
-                # --- Now, prepare and save based on type ---
+                # Filter the content read *FROM THE FILE*, excluding the row where content AND CustomName match
+                # CORRECTED: Use $contentToRemove variable defined earlier
+                $contentToSave = $targetFileContent | Where-Object {
+                    $match = $false
+                    if ($removalType -eq 'powerpath_commands') {
+                        # Compare CommandScript content
+                        if ($_.PSObject.Properties.Name -contains 'CommandScript' -and $_.CommandScript -eq $contentToRemove) { $match = $true }
+                    } else { # Assumes 'powerpath'
+                        # Compare Path content
+                        if ($_.PSObject.Properties.Name -contains 'Path' -and $_.Path -eq $contentToRemove) { $match = $true }
+                    }
+                    # Ensure CustomName also matches before excluding the row
+                    -not ($match -and $_.CustomName -eq $nameToRemove)
+                }
 
                 # Local variable for re-indexed data, needed ONLY if saving paths AND updating path vars/map later
-                $reindexedContentToSave = $null
+                $reindexedContentToSave = $null # Reset before conditional population
 
                 # Prepare content for Set-Content based on type
                 $csvContent = [System.Collections.Generic.List[string]]::new()
@@ -1655,7 +1081,8 @@ switch ($Command.ToLower()) {
                     # --- Re-index and Format for PATH file (Index, Path, CustomName) ---
                     $reindexedContentToSave = [System.Collections.Generic.List[object]]::new()
                     $currentIndex = 1
-                    foreach ($item in $contentToSave) { # Use $contentToSave (filtered items)
+                    # CORRECT: Sort the filtered content ($contentToSave) before re-indexing
+                    foreach ($item in ($contentToSave | Sort-Object Path)) {
                         $props = @{ Index = $currentIndex; Path = $item.Path; CustomName = $item.CustomName }
                         $reindexedContentToSave.Add([PSCustomObject]$props)
                         $currentIndex++
@@ -1664,74 +1091,109 @@ switch ($Command.ToLower()) {
 
                     $csvContent.Add('"Index","Path","CustomName"') # Header includes Index
                     $reindexedContentToSave | ForEach-Object {
+                        # Handle potential $null values during replacement
                         $escapedPath = if ($null -ne $_.Path) { $_.Path -replace '"','""' } else { '' }
                         $escapedName = if ($null -ne $_.CustomName) { $_.CustomName -replace '"','""' } else { '' }
                         $csvContent.Add(('"{0}","{1}","{2}"' -f $_.Index, $escapedPath, $escapedName)) # Format includes Index
                     }
 
                 } elseif ($removalType -eq 'powerpath_commands') {
-                    # --- Format for COMMAND file (Path, CustomName) ---
+                    # --- Format for COMMAND file (CommandScript, CustomName) ---
                     Write-Debug "Remove: Saving $($contentToSave.Count) command items back to $targetDataFile."
-                    $csvContent.Add('"Path","CustomName"') # Header is only Path, CustomName
+                    $csvContent.Add('"CommandScript","CustomName"') # CORRECTED Header
                     # Use $contentToSave directly, selecting only needed properties
-                    $contentToSave | Select-Object -Property Path, CustomName | ForEach-Object {
-                        $escapedPath = if ($null -ne $_.Path) { $_.Path -replace '"','""' } else { '' }
+                    # No re-indexing or sorting typically needed/meaningful for commands by name
+                    $contentToSave | Select-Object -Property CommandScript, CustomName | ForEach-Object {
+                        # Handle potential $null values during replacement
+                        $escapedContent = if ($null -ne $_.CommandScript) { $_.CommandScript -replace '"','""' } else { '' } # Use CommandScript
                         $escapedName = if ($null -ne $_.CustomName) { $_.CustomName -replace '"','""' } else { '' }
-                        $csvContent.Add(('"{0}","{1}"' -f $escapedPath, $escapedName)) # Format excludes Index
+                        $csvContent.Add(('"{0}","{1}"' -f $escapedContent, $escapedName)) # Format excludes Index
                     }
-                    # NOTE: $reindexedContentToSave remains $null in this branch
+                    # NOTE: $reindexedContentToSave remains $null in this branch, which is correct
 
                 } else {
+                    # This check is redundant due to earlier checks but good practice
                     Write-Error "Remove: Cannot determine save format for unknown type '$removalType'."
-                    break # Exit if type is somehow invalid
+                    break
                 }
 
                 # Write the content array to the file, overwriting completely
-                if ($csvContent.Count -gt 0) { # Check if there's anything to write (at least a header)
-                    $csvContent | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
-                } else {
-                    # Handle case where list might be empty AND type was unknown? Should have header.
-                    Write-Warning "No CSV content generated for $targetDataFile. Ensuring file is empty."
-                    Clear-Content -Path $targetDataFile -ErrorAction SilentlyContinue
+                # Use try/catch for the critical file write operation
+                try {
+                    # Ensure directory exists before writing (important if file didn't exist)
+                    $targetDir = Split-Path -Path $targetDataFile -Parent
+                    if (-not (Test-Path -Path $targetDir -PathType Container)) {
+                        Write-Debug "Creating directory: $targetDir"
+                        New-Item -Path $targetDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+                    }
+
+                    if ($csvContent.Count -gt 0) { # Check if there's anything to write (at least a header)
+                        Write-Debug "Writing $($csvContent.Count) lines to $targetDataFile"
+                        $csvContent | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
+                    } else {
+                        # This case means the file was empty or only contained the item we removed
+                        Write-Warning "Resulting content for $targetDataFile is empty. Ensuring file is empty or has only header."
+                        # Write just the header back if it was a known type, otherwise clear
+                        if($removalType -eq 'powerpath') {
+                            '"Index","Path","CustomName"' | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
+                        } elseif ($removalType -eq 'powerpath_commands') {
+                            '"CommandScript","CustomName"' | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
+                        } else {
+                            Clear-Content -Path $targetDataFile -ErrorAction SilentlyContinue # Fallback, clear unknown
+                        }
+                    }
+                } catch {
+                    Write-Error "Remove: Failed to write content to '$targetDataFile'. Error: $($_.Exception.Message)"
+                    break # Exit if file cannot be written
                 }
                 # --- End Re-index and Conditional Save ---
 
             # This catch handles errors from the file read/filter/reindex/save process
             } catch {
                 Write-Error "Remove: Failed during file processing or saving for '$targetDataFile'. Error: $($_.Exception.Message)"
-                break
+                break # Exit switch case on critical file processing error
             }
-            # --- END OF REPLACEMENT BLOCK ---
+            # --- END OF FILE PROCESSING BLOCK ---
 
-
-              # --- Post-Save Actions (Cache Invalidation, Variable Updates) ---
+            # --- Post-Save Actions (Cache Invalidation, Variable Updates) ---
             if ($removalType -eq 'powerpath') {
-                # --- Cache Invalidation --- (Assuming $dataFile is defined)
-                if (-not (Test-Path variable:dataFile)) { Write-Warning "Variable 'dataFile' needed for cache invalidation not found." }
-                $groupNameForInvalidation = if ($targetDataFile -ne $dataFile) { [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_' } else { 'default' }
-                if ($global:PowerPathSizeCache -is [System.Collections.IDictionary] -and $global:PowerPathSizeCache.ContainsKey($groupNameForInvalidation)) {
-                    Write-Debug "Invalidating size cache for group '$groupNameForInvalidation' due to remove operation."
-                    $global:PowerPathSizeCache.Remove($groupNameForInvalidation)
-                }
-                # --- End Cache Invalidation ---
+                # --- Cache Invalidation --- 
+                if ($PSBoundParameters.ContainsKey('Debug') -and (-not (Test-Path variable:Global:PowerPath_DataFile))) { Write-Warning "Variable 'Global:PowerPath_DataFile' needed for cache invalidation not found." }
+                if ($null -ne $Global:PowerPath_DataFile) { # Example using script scope
+                    $groupNameForInvalidation = if ($targetDataFile -ne $Global:PowerPath_DataFile) { [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_' } else { 'default' }
+                    if ($global:PowerPathSizeCache -is [System.Collections.IDictionary] -and $global:PowerPathSizeCache.ContainsKey($groupNameForInvalidation)) {
+                        Write-Debug "Invalidating size cache for group '$groupNameForInvalidation' due to remove operation."
+                        $global:PowerPathSizeCache.Remove($groupNameForInvalidation)
+                    }
+                } 
 
                 # --- Update Path Variables ---
                 # This ensures remaining variables reflect correct indices after removal
                 Write-Debug "Updating path variables after remove using re-indexed data..."
                 if ($null -ne $reindexedContentToSave) { # Use the list re-indexed during the save step
-                    foreach ($mapping in $reindexedContentToSave) { # <-- Use $reindexedContentToSave
-                        $varInfo = Get-PowerPathVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
-                        $mappingObj = [PSCustomObject]@{ Path = $mapping.Path; VariableInfo = $varInfo }
-                        Set-PowerPathGlobalVariable -Mapping $mappingObj # Update/Create variables
+                    # It's crucial that Get-PowerPathVariableInfo and Set-PowerPathGlobalVariable are robust
+                    foreach ($mapping in $reindexedContentToSave) {
+                        try { # Add inner try/catch for robustness
+                            $varInfo = Get-PowerPathVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
+                            $mappingObj = [PSCustomObject]@{ Path = $mapping.Path; VariableInfo = $varInfo }
+                            Set-PowerPathGlobalVariable -Mapping $mappingObj # Update/Create variables
+                        } catch {
+                            Write-Warning "Remove: Failed to update global variable for Index $($mapping.Index) ('$($mapping.CustomName)' / '$($mapping.Path)'). Error: $($_.Exception.Message)"
+                        }
                     }
-                } else { Write-Warning "Remove: Re-indexed content for variable update was null (This shouldn't happen for paths)." }
-                # --- End Update Path Variables ---
+                } else { Write-Warning "Remove: Re-indexed content for variable update was null (This shouldn't happen for paths if items remained)." }
 
                 # --- Update Global Map Cache ---
                 # Update $global:powerpathMappings only if it was the default list being modified
-                if (($null -ne $dataFile) -and ($targetDataFile -eq $dataFile)) {
+                if ($null -ne $Global:PowerPath_DataFile -and ($targetDataFile -eq $Global:PowerPath_DataFile)) { 
                     if ($null -ne $reindexedContentToSave){
-                        $global:powerpathMappings = $reindexedContentToSave # <-- Use $reindexedContentToSave
+                        # Create a new list from the reindexed objects, ensuring VariableInfo is populated
+                        $updatedGlobalMappings = [System.Collections.Generic.List[object]]::new()
+                        $reindexedContentToSave | ForEach-Object {
+                            $varInfo = Get-PowerPathVariableInfo -Path $_.Path -PathIndex $_.Index -CustomName $_.CustomName
+                            $updatedGlobalMappings.Add([PSCustomObject]@{ Index=$_.Index; Path=$_.Path; CustomName=$_.CustomName; VariableInfo=$varInfo })
+                        }
+                        $global:powerpathMappings = $updatedGlobalMappings
                         Write-Debug "Updated global:powerpathMappings for default list."
                     } else { Write-Warning "Remove: Re-indexed content for global map update was null."}
                 }
@@ -1743,69 +1205,82 @@ switch ($Command.ToLower()) {
             }
             # --- End Post-Save Actions ---
 
-            $groupName = if ($targetDataFile -ne $dataFile) { 
-                [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_','' 
-            }
-            # Determine item type for message
-            $itemType = if ($removalType -eq 'powerpath_commands') { 'command' } else { 'path' }
-            # Determine group name from file path
+            # --- Final Success Message ---
+            # Determine group name from file path for message
             $groupName = $null
-        $fileNameNoExt = [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile)
-        if ($fileNameNoExt -eq 'pp_commands' -or $fileNameNoExt -eq 'pp_list') {
-             # This is the default file, no group name
-             $groupName = $null
-        } elseif ($fileNameNoExt -match '^pp_(?:list|commands)_(.+)$') {
-             # File has a group suffix
-             $groupName = $Matches[1]
-        } # Else: Could be an unexpected filename, groupName remains null
+            $fileNameNoExt = [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile)
+            if ($fileNameNoExt -eq 'pp_commands' -or $fileNameNoExt -eq 'pp_list') {
+                # Default file, no group name needed in message context
+                $groupName = $null
+            } elseif ($fileNameNoExt -match '^pp_(?:list|commands)_(.+)$') {
+                # File has a group suffix
+                $groupName = $Matches[1]
+            } # Else: Could be an unexpected filename, groupName remains null
 
-        # Construct the group part of the message
-        $groupMsg = if ($null -ne $groupName) { "group '$groupName'" } else { 'default list' }
+            # Construct the group part of the message
+            $groupMsg = if ($null -ne $groupName) { "from group '$groupName'" } else { 'from default list' }
+            # Determine item type for message (already determined earlier)
+            $itemType = if ($removalType -eq 'powerpath_commands') { 'command' } else { 'path' }
 
-        # Construct and write message (using $groupMsg)
-        Write-Host "Removed index $Index ($itemType $removedItemDisplay) from $groupMsg"
+            # Construct and write message (using $groupMsg)
+            Write-Host "Removed index $Index ($itemType $removedItemDisplay) $groupMsg"
+            # --- End Final Success Message ---
+
+        # This is the main Try block's catch
         } catch {
-            Write-Error "Failed to remove path. Error: $($_.Exception.Message)"
+            # General catch for errors during the main removal process (after pre-checks)
+            # Specific errors should ideally be caught and handled within sub-blocks
+            Write-Error "Failed to remove item at index $Index. Error: $($_.Exception.Message)"
+            # Consider logging $PSItem.ScriptStackTrace here if debugging complex issues
         }
-    }
+    } # End Remove block
     'rename' {
         Write-Debug "DEBUG: Rename command detected. Set: $($PSCmdlet.ParameterSetName)"
 
-        if ($Index -le 0) { Write-Error "Invalid index"; break }
-        if (-not (Test-IsValidVariableName -Name $NewName)) { Write-Error "Invalid variable name"; return }
-        if ($NewName -match '^\d+$') { Write-Error "Invalid numeric name"; return }
+        # --- Initial Parameter Validation ---
+        if ($Index -le 0) { Write-Error "Invalid index '$Index'. Must be positive."; break }
+        if (-not (Test-IsValidVariableName -Name $NewName)) { Write-Error "Invalid new variable name '$NewName'. Check naming rules."; break } # Use break for consistency
+        if ($NewName -match '^\d+$') { Write-Error "Invalid new name '$NewName'. Cannot be purely numeric."; break }
 
-         # ---=== PRE-CHECKS ===---
-        # 1. Check if the last list operation was actually 'powerpath list'
-        $validSources = @('powerpath', 'powerpath_commands') # Define valid sources
-        if ($global:LastListSource -notin $validSources) {
+        # ---=== PRE-CHECKS ===---
+        # 1. Check if the last list operation was valid
+        $validSources = @('powerpath', 'powerpath_commands')
+        if ($null -eq $global:LastListSource -or $global:LastListSource -notin $validSources) {
             Write-Error "Cannot rename item. Last list source was '$($global:LastListSource)' (expected 'powerpath' or 'powerpath_commands'). Run 'pp list' or 'pp list -lc' first."
-            break # Use break for consistency
+            break
         }
-        # Store whether we're renaming a path or command
-        $renameType = $global:LastListSource # Using renameType now
+        $renameType = $global:LastListSource
         Write-Debug "Rename type: $renameType"
 
-        # 2. Check if the list and source file info exist 
-        if ($null -eq $global:LastListedPaths -or $global:LastListedPaths.Count -eq 0 -or -not $global:PowerPathLastListedSourceFile) { # UPDATED Check
-            Write-Error "No valid 'powerpath list' data found. Run 'pp list' again."
-            return
+        # 2. Check if the list data exists
+        if ($null -eq $global:LastListedPaths -or $global:LastListedPaths.Count -eq 0) {
+            Write-Error "No valid list data found from the previous 'pp list' command. Run 'pp list' or 'pp list -lc' again."
+            break
+        }
+        # Check required file info exists for paths
+        if ($renameType -eq 'powerpath' -and (-not $global:PowerPathLastListedSourceFile)) {
+            Write-Error "No source file path found for the last 'pp list' command. Run 'pp list' again."
+            break
         }
 
-        # Get the source file and the list content from globals
-        $targetDataFile = $global:PowerPathLastListedSourceFile
+        # Get the list content from globals
         $mappings = [System.Collections.Generic.List[object]]@($global:LastListedPaths)
+
+        # Check Index validity AFTER getting mappings
+        if ($Index -gt $mappings.Count) { Write-Error "Index $Index out of range. List contains $($mappings.Count) items."; break }
+
+        # Find the specific item to rename
+        $oldMapping = $mappings | Where-Object { $_.Index -eq $Index } | Select-Object -First 1
+        if ($null -eq $oldMapping) { Write-Error "Could not find item for index $Index in the last listed results."; break }
 
         # --- Name Conflict Validation ---
         Write-Debug "Validating new name '$NewName'..."
-
-        # A. Check if $NewName conflicts with any names *already defined* in the target list (excluding the item being renamed)
         $otherMappings = $mappings | Where-Object { $_.Index -ne $Index }
         $conflictingItem = $null
 
         if ($renameType -eq 'powerpath_commands') {
             # For commands, check against CustomName only
-            $conflictingItem = $otherMappings | Where-Object { $_.CustomName -eq $NewName } -ErrorAction SilentlyContinue
+            $conflictingItem = $otherMappings | Where-Object { $_.PSObject.Properties.Name -contains 'CustomName' -and $_.CustomName -eq $NewName } -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($conflictingItem) {
                 Write-Error "New name '$NewName' conflicts with existing command CustomName at Index $($conflictingItem.Index)."
                 break
@@ -1813,77 +1288,79 @@ switch ($Command.ToLower()) {
             Write-Debug "- Passed conflict check against other command CustomNames."
         } elseif ($renameType -eq 'powerpath') {
             # For paths, check against CustomName AND derived VariableInfo.Name
-            # Check CustomName first
-            $conflictingItem = $otherMappings | Where-Object { $_.CustomName -eq $NewName } -ErrorAction SilentlyContinue
+            $conflictingItem = $otherMappings | Where-Object { $_.PSObject.Properties.Name -contains 'CustomName' -and $_.CustomName -eq $NewName } -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($conflictingItem) {
                 Write-Error "New name '$NewName' conflicts with existing path CustomName at Index $($conflictingItem.Index)."
                 break
             }
-            # Check derived names
-            # Use VariableInfo directly if it exists from the list ($mappings should have it)
             $conflictingDerivedItem = $otherMappings | Where-Object {
                 $_.PSObject.Properties.Name -contains 'VariableInfo' -and
                 $null -ne $_.VariableInfo -and
                 $_.VariableInfo.PSObject.Properties.Name -contains 'Name' -and
                 $_.VariableInfo.Name -eq $NewName
-            } -ErrorAction SilentlyContinue
+            } -ErrorAction SilentlyContinue | Select-Object -First 1
 
             if ($conflictingDerivedItem) {
-                # Use .PSObject.Properties to safely access Index even if $conflictingDerivedItem is an array
-                $conflictingIndex = ($conflictingDerivedItem | Select-Object -First 1).Index
+                $conflictingIndex = $conflictingDerivedItem.Index
                 Write-Error "New name '$NewName' conflicts with variable name derived from path at Index $conflictingIndex."
                 break
             }
             Write-Debug "- Passed conflict check against other path CustomNames and derived names."
         }
 
-        # B. Check if $NewName conflicts with existing Global PS or Env variables
+        # Check against Global/Env variables
         $globalVarExists = Get-Variable -Scope Global -Name $NewName -ErrorAction SilentlyContinue
         $envVarExists = $null -ne [Environment]::GetEnvironmentVariable($NewName)
-        if ($globalVarExists) {
-            Write-Warning "New name '$NewName' may conflict with an existing PowerShell Global variable."
-            # break # Optional: make this a fatal error
-        }
-        if ($envVarExists) {
-            Write-Warning "New name '$NewName' may conflict with an existing Environment variable."
-            # break # Optional: make this a fatal error
-        }
+        if ($globalVarExists) { Write-Warning "New name '$NewName' may conflict with an existing PowerShell Global variable." }
+        if ($envVarExists) { Write-Warning "New name '$NewName' may conflict with an existing Environment variable." }
         Write-Debug "- Passed conflict check against global/environment variables."
-
-        # Check Index is valid AFTER checking names
-        if ($Index -gt $mappings.Count) { Write-Error "Index out of range (List contains $($mappings.Count) items)."; break }
         Write-Debug "- Index $Index is within range."
         # --- End Name Conflict Validation ---
 
+        # Wrap core rename logic in Try/Catch
         try {
-            # Check Value Before Removal
-            # --- Determine Old Mapping & Handle Old Variable ---
-            $oldMapping = $mappings | Where-Object { $_.Index -eq $Index } | Select-Object -First 1
-            if ($null -eq $oldMapping) { Write-Error "Could not find mapping for index $Index."; break }
+            # --- Get Key Details from Old Mapping (BEFORE Removing Variable) ---
+            $customNameToMatch = $null
+            if ($oldMapping.PSObject.Properties.Name -contains 'CustomName') {
+                $customNameToMatch = $oldMapping.CustomName # Store original CustomName
+            } else { Write-Error "Rename Error: Item at index $Index is missing 'CustomName' property."; break }
+
+            $contentToMatch = $null # Will hold original path string or scriptblock string
+            $oldValue = $null       # Will hold original content for setting new variable (commands) or comparison
+            if ($renameType -eq 'powerpath_commands') {
+                if ($oldMapping.PSObject.Properties.Name -contains 'CommandScript') {
+                    $contentToMatch = $oldMapping.CommandScript
+                    $oldValue = $contentToMatch # For commands, oldValue IS the content
+                } else { Write-Error "Rename Error: Command object for '$customNameToMatch' (Index $Index) is missing 'CommandScript' property."; break }
+            } else { # Assumes 'powerpath'
+                if ($oldMapping.PSObject.Properties.Name -contains 'Path') {
+                    $contentToMatch = $oldMapping.Path
+                    $oldValue = $contentToMatch # For paths, oldValue IS the content (path string)
+                } else { Write-Error "Rename Error: Path object for '$customNameToMatch' (Index $Index) is missing 'Path' property."; break }
+            }
+            Write-Debug "Rename: Original content to match: '$contentToMatch'"
+            Write-Debug "Rename: Original CustomName to match: '$customNameToMatch'"
+            # --- End Get Key Details ---
 
             # ---=== Determine the Correct Target Data File ===---
-            # Initialize variable to hold the single target file path
             $targetDataFile = $null
-
             if ($renameType -eq 'powerpath_commands') {
-                # --- Handling Command Rename ---
                 if ($oldMapping.PSObject.Properties.Name -contains 'SourceFile' -and (-not [string]::IsNullOrWhiteSpace($oldMapping.SourceFile))) {
                     $targetDataFile = $oldMapping.SourceFile
                     Write-Debug "Rename: Targeting specific command file based on SourceFile property: $targetDataFile"
                     if (-not (Test-Path $targetDataFile -PathType Leaf)) {
-                        Write-Error "Rename: The source file '$targetDataFile' for index $Index no longer exists or is not a file. Cannot rename command."
+                        Write-Error "Rename: The source command file '$targetDataFile' for index $Index no longer exists or is not a file. Cannot rename."
                         break
                     }
                 } else {
-                    Write-Error "Rename: Could not determine the source file for command index $Index. The 'SourceFile' property is missing or empty. Please run 'pp ls -lc' again."
+                    Write-Error "Rename: Could not determine the source file for command index $Index. 'SourceFile' property missing/empty. Run 'pp ls -lc' again."
                     break
                 }
             } elseif ($renameType -eq 'powerpath') {
-                # --- Handling Path Rename (Original Logic) ---
-                $targetDataFile = $global:PowerPathLastListedSourceFile # Use the global variable which should hold the single path list file
+                $targetDataFile = $global:PowerPathLastListedSourceFile
                 Write-Debug "Rename: Targeting path list file: $targetDataFile"
                 if (-not (Test-Path $targetDataFile -PathType Leaf)) {
-                    Write-Error "Rename: The source path list file '$targetDataFile' could not be found or is not a file. Cannot rename path."
+                    Write-Error "Rename: The source path list file '$targetDataFile' could not be found or is not a file. Cannot rename."
                     break
                 }
             } else {
@@ -1892,46 +1369,38 @@ switch ($Command.ToLower()) {
             }
             # ---=== End Target Data File Determination ===---
 
+            # --- Handle Old Variable ---
             $oldVarName = $null
-            $oldValue = $oldMapping.Path # Store path OR command content string for later
-
             # Determine the OLD variable name based on type
             if ($renameType -eq 'powerpath_commands') {
-                # For commands, CustomName is the source
-                $oldVarName = $oldMapping.CustomName
-                Write-Debug "Rename: Identified OLD command variable name from CustomName: '$oldVarName'"
+                $oldVarName = $oldMapping.CustomName # Commands use CustomName for variable
             } elseif ($renameType -eq 'powerpath') {
-                # For paths, VariableInfo.Name is the primary source
+                # Paths use VariableInfo.Name primarily
                 if ($oldMapping.PSObject.Properties.Name -contains 'VariableInfo' -and $null -ne $oldMapping.VariableInfo -and -not [string]::IsNullOrWhiteSpace($oldMapping.VariableInfo.Name)) {
                     $oldVarName = $oldMapping.VariableInfo.Name
-                    Write-Debug "Rename: Identified OLD path variable name from VariableInfo.Name: '$oldVarName'"
-                }
-                # Fallback to CustomName for paths only if VariableInfo failed AND CustomName exists
-                elseif (-not [string]::IsNullOrWhiteSpace($oldMapping.CustomName)) {
+                } elseif (-not [string]::IsNullOrWhiteSpace($oldMapping.CustomName)) { # Fallback to CustomName for paths
                     $oldVarName = $oldMapping.CustomName
                     Write-Warning "Rename: Using CustomName '$oldVarName' as fallback OLD variable name for path Index $Index."
                 }
+                # Derivation fallback is less reliable for finding variable name, handled if needed during add/list
             }
+            Write-Debug "Rename: Identified OLD variable name as '$($oldVarName -replace "'","''")'" # Escape potential single quotes
 
             # Remove the old global variable only if we found a valid name
-            if (-not [string]::IsNullOrWhiteSpace($oldVarName) -and (Test-IsValidVariableName -Name $oldVarName)) {
+            if (-not [string]::IsNullOrWhiteSpace($oldVarName)) {        
                 $varToRemove = Get-Variable -Scope Global -Name $oldVarName -ErrorAction SilentlyContinue
                 if ($null -ne $varToRemove) {
                     Write-Debug "Removing existing global variable '$oldVarName'."
                     Remove-Variable -Scope Global -Name $oldVarName -Force -ErrorAction SilentlyContinue
-                } else { Write-Debug "Old global variable '$oldVarName' not found." }
+                } else {
+                    Write-Debug "Old global variable '$oldVarName' not found."
+                }
             } else {
-                Write-Warning "Could not determine or validate old variable name ('$oldVarName') for Index $Index. Skipping removal."
-                $oldVarName = $null # Ensure null for message fallback if needed later
+                Write-Warning "Could not determine old variable name for Index $Index. Skipping removal."
             }
             # --- End Handle Old Variable ---
 
-            $pathToMatch = $oldMapping.Path.Trim()
-            $customNameToMatch = $oldMapping.CustomName.Trim()
-            Write-Debug "Rename: Attempting to find row in '$targetDataFile' with Path='$pathToMatch' and CustomName='$customNameToMatch' to update CustomName to '$NewName'."
-
-        # --- Read, Modify Row, and Save the specific Target File ---
-
+            # --- Read, Modify Row, and Save the specific Target File ---
             try {
                 # Read the specific target file content
                 $targetFileContent = @() # Default to empty array
@@ -1944,157 +1413,139 @@ switch ($Command.ToLower()) {
                         break
                     }
                 } else {
-                    Write-Warning "Rename: Target file '$targetDataFile' not found. Cannot perform rename within file."
-                    # Depending on desired behavior, maybe break or allow variable rename only? Let's break for safety.
+                    # This condition shouldn't be reached due to earlier Test-Path, but safeguard.
+                    Write-Error "Rename: Target file '$targetDataFile' not found before read attempt. Cannot perform rename."
                     break
                 }
-            
+
                 # Iterate through the file content and create the updated list
                 $updatedFileContent = [System.Collections.Generic.List[object]]::new()
                 $updatePerformed = $false
                 foreach ($row in $targetFileContent) {
-                    # Check if the current row is the one we need to rename
-                    # Apply Trim() to the comparison values from the row
-                    if ($row.Path.Trim() -eq $pathToMatch -and $row.CustomName.Trim() -eq $customNameToMatch) {
-                        # Found the row - add it with the NEW CustomName
-                        $updatedFileContent.Add([PSCustomObject]@{
-                            Path       = $row.Path # Keep original Path (or Trimmed?) Let's keep original for now.
-                            CustomName = $NewName  # Apply the NEW CustomName
-                        })
+                    # Determine the current row's content (Path or CommandScript)
+                    $currentRowContent = $null
+                    if ($renameType -eq 'powerpath_commands') {
+                        if ($row.PSObject.Properties.Name -contains 'CommandScript') { $currentRowContent = $row.CommandScript }
+                    } else { # 'powerpath'
+                        if ($row.PSObject.Properties.Name -contains 'Path') { $currentRowContent = $row.Path }
+                    }
+
+                    # Check if the current row's content AND original name match the item to rename
+                    if (($null -ne $currentRowContent -and $currentRowContent -eq $contentToMatch) -and `
+                        ($row.PSObject.Properties.Name -contains 'CustomName' -and $row.CustomName -eq $customNameToMatch)) {
+
+                        # Found the row - create a new object with the NEW CustomName and correct content property
+                        $props = @{ CustomName = $NewName } # Apply the NEW CustomName
+                        if ($renameType -eq 'powerpath_commands') {
+                            $props.CommandScript = $currentRowContent # Keep original script block content
+                        } else { # Must be 'powerpath' type
+                            $props.Path = $currentRowContent # Keep original path content
+                            # Add Index property later if re-indexing paths
+                        }
+                        $updatedFileContent.Add([PSCustomObject]$props)
                         $updatePerformed = $true
-                        Write-Debug "Rename: Found matching row and updated CustomName in memory."
+                        Write-Debug "Rename: Found matching row, created updated object in memory with new CustomName."
+
                     } else {
                         # Not the row to rename - add it unchanged
                         $updatedFileContent.Add($row)
                     }
-                }
+                } # End foreach ($row in $targetFileContent)
 
                 # Check if we actually found and updated the intended row in the file
                 if (-not $updatePerformed) {
-                    # Use the variables in the warning message
-                    Write-Warning "Rename: Could not find the exact row (Path='$pathToMatch', CustomName='$customNameToMatch') within '$targetDataFile'. File not modified. Variable rename might still occur."
-                    # Decide whether to proceed with variable rename or break. Let's proceed for now.
-                }
-            
-                # Save the potentially modified file content back using Set-Content (Manual CSV)
-                # --- Re-index and Save the Target File ---
-                $reindexedContentToSave = [System.Collections.Generic.List[object]]::new()
-                $currentIndex = 1
-                # Sort? Maybe sort by Path for paths, or keep original order for commands? Let's keep original for now.
-                foreach ($item in $updatedFileContent) {
-                    $props = @{
-                        Index       = $currentIndex
-                        Path        = $item.Path
-                        CustomName  = $item.CustomName
-                    }
-                    # Add SourceFile if present on original item? Only useful for in-memory stuff AFTER save, not needed IN the file.
-                    # if ($item.PSObject.Properties.Name -contains 'SourceFile') { $props.SourceFile = $item.SourceFile }
-                    $reindexedContentToSave.Add([PSCustomObject]$props)
-                    $currentIndex++
+                    Write-Warning "Rename: Could not find the exact row (Content='$contentToMatch', CustomName='$customNameToMatch') within '$targetDataFile'. File not modified. Variable rename might still occur."
+                    # Depending on desired strictness, you might 'break' here if file modification is mandatory
                 }
 
-                Write-Debug "Saving $($reindexedContentToSave.Count) items back to $targetDataFile."
+                # --- Re-index (Paths Only) and Save the Target File Conditionally ---
+                # Local variable for re-indexed data, needed ONLY if saving paths AND updating path vars/map later
+                $reindexedContentToSave = $null # Reset before conditional population
 
                 # Prepare content for Set-Content based on type
                 $csvContent = [System.Collections.Generic.List[string]]::new()
-                if ($renameType -eq 'powerpath') { # Or $removalType for remove command
-                    # Save Index, Path, CustomName for path lists
-                    $csvContent.Add('"Index","Path","CustomName"')
-                    $reindexedContentToSave | ForEach-Object {
-                        $escapedPath = $_.Path -replace '"','""'
-                        $escapedName = $_.CustomName -replace '"','""'
-                        $csvContent.Add(('"{0}","{1}","{2}"' -f $_.Index, $escapedPath, $escapedName))
-                    }
-                } elseif ($renameType -eq 'powerpath_commands') { # Or $removalType
-                    # Save only Path, CustomName for command lists
-                    $csvContent.Add('"Path","CustomName"')
-                    # No need for $reindexedContentToSave here, can use $contentToSave directly
-                    $contentToSave | Select-Object Path, CustomName | ForEach-Object {
-                        $escapedPath = $_.Path -replace '"','""'
-                        $escapedName = $_.CustomName -replace '"','""'
-                        $csvContent.Add(('"{0}","{1}"' -f $escapedPath, $escapedName))
-                    }
-                } else {
-                    Write-Error "Cannot determine save format for unknown type '$renameType'." # Or $removalType
-                    # Handle error, maybe break
-                }
-
-                # Write the content array to the file, overwriting completely (only if $csvContent was populated)
-                if ($csvContent.Count -gt 0) {
-                    $csvContent | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
-                } else {
-                    # This case might happen if the filtered list was empty AND it was a command rename?
-                    # Ensure file is empty or has just header if needed. Set-Content with just header works.
-                    Write-Debug "No content to save for $targetDataFile (or unknown type). Ensure file state is correct."
-                    # Maybe explicitly write empty/header here depending on requirements for empty files
-                    if ($csvContent.Count -eq 1) { # Only header present
-                        $csvContent | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
-                    } else { # No header, likely means error or empty list - ensure file is empty?
-                        Clear-Content -Path $targetDataFile -ErrorAction SilentlyContinue
-                    }
-                }
-                # --- End Re-index and Save ---
-            
-            } catch {
-                 Write-Error "Rename: Failed during file processing or saving for '$targetDataFile'. Error: $($_.Exception.Message)"
-                 break
-            }
-            # --- Conditional Post-Save Actions ---
-            # --- Save the Target File Conditionally ---
-            # This block saves the $updatedFileContent (which holds the modified list for the specific file)
-            try {
-                # Local variable for the re-indexed data needed ONLY if saving paths AND updating path vars/map later
-                # Declare it here so it's available after this try block if needed
-                $reindexedContentToSave = $null
 
                 if ($renameType -eq 'powerpath') {
-                    # --- Re-index and Save PATH file (Index, Path, CustomName) using Set-Content ---
-                    # Re-index the updated content specifically for path saving & post-actions
+                    # --- Re-index and Format for PATH file (Index, Path, CustomName) ---
                     $reindexedContentToSave = [System.Collections.Generic.List[object]]::new()
                     $currentIndex = 1
-                    foreach ($item in $updatedFileContent) { # Use updatedFileContent from the read/modify step
-                        $props = @{ Index = $currentIndex; Path = $item.Path; CustomName = $item.CustomName }
+                    # CORRECT: Sort the UPDATED content ($updatedFileContent) before re-indexing
+                    foreach ($item in ($updatedFileContent | Sort-Object Path)) { # Assumes items have .Path
+                        # Ensure item has required properties before accessing
+                        $itemPath = if ($item.PSObject.Properties.Name -contains 'Path') { $item.Path } else { Write-Warning "Missing Path on Index $currentIndex during path reindex"; '' }
+                        $itemCustName = if ($item.PSObject.Properties.Name -contains 'CustomName') { $item.CustomName } else { '' }
+                        $props = @{ Index = $currentIndex; Path = $itemPath; CustomName = $itemCustName }
                         $reindexedContentToSave.Add([PSCustomObject]$props)
                         $currentIndex++
                     }
-
                     Write-Debug "Rename: Saving $($reindexedContentToSave.Count) re-indexed path items back to $targetDataFile."
-                    $csvContent = [System.Collections.Generic.List[string]]::new()
+
                     $csvContent.Add('"Index","Path","CustomName"') # Header includes Index
                     $reindexedContentToSave | ForEach-Object {
+                        # Handle potential $null values during replacement
                         $escapedPath = if ($null -ne $_.Path) { $_.Path -replace '"','""' } else { '' }
                         $escapedName = if ($null -ne $_.CustomName) { $_.CustomName -replace '"','""' } else { '' }
                         $csvContent.Add(('"{0}","{1}","{2}"' -f $_.Index, $escapedPath, $escapedName)) # Format includes Index
                     }
-                    if ($csvContent.Count -gt 0) { # Should be at least 1 (header) if saving
-                        $csvContent | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
-                    } else {
-                         # This case should not be reachable if $updatedFileContent was not empty, as header is added
-                         Write-Warning "No path content generated for $targetDataFile. Clearing file."
-                         Clear-Content -Path $targetDataFile -ErrorAction SilentlyContinue
-                    }
 
                 } elseif ($renameType -eq 'powerpath_commands') {
-                    # --- Save COMMAND file (Path, CustomName) using Export-Csv ---
-                    # Select only the required columns from the updated, file-specific content
-                    $contentToSave = $updatedFileContent | Select-Object -Property Path, CustomName
+                    # --- Format for COMMAND file (CommandScript, CustomName) ---
+                    # Use $updatedFileContent directly. No re-indexing needed.
+                    # Select only needed properties AFTER ensuring they exist
+                    $commandsToSave = @()
+                    foreach($item in $updatedFileContent) {
+                        $cmdScript = if($item.PSObject.Properties.Name -contains 'CommandScript') { $item.CommandScript } else { Write-Warning "Missing CommandScript during command save prep"; $null }
+                        $custName = if($item.PSObject.Properties.Name -contains 'CustomName') { $item.CustomName } else { Write-Warning "Missing CustomName during command save prep"; $null }
+                        if ($null -ne $cmdScript -and $null -ne $custName) {
+                            $commandsToSave += [PSCustomObject]@{ CommandScript = $cmdScript; CustomName = $custName }
+                        }
+                    }
 
-                    Write-Debug "Rename: Saving $($contentToSave.Count) command items back to $targetDataFile using Export-Csv."
-                    # Use Export-Csv, ensuring NoTypeInformation and Force
-                    $contentToSave | Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
-                    # NOTE: $reindexedContentToSave remains $null in this branch
+                    Write-Debug "Rename: Saving $($commandsToSave.Count) command items back to $targetDataFile."
+                    $csvContent.Add('"CommandScript","CustomName"') # CORRECTED Header
+                    $commandsToSave | ForEach-Object { # Iterate through the filtered/selected objects
+                        # Handle potential $null values during replacement
+                        $escapedContent = if ($null -ne $_.CommandScript) { $_.CommandScript -replace '"','""' } else { '' }
+                        $escapedName = if ($null -ne $_.CustomName) { $_.CustomName -replace '"','""' } else { '' }
+                        $csvContent.Add(('"{0}","{1}"' -f $escapedContent, $escapedName)) # Format excludes Index
+                    }
+                    # NOTE: $reindexedContentToSave remains $null in this branch, which is correct
 
                 } else {
-                    # This case should be caught earlier, but included for safety
                     Write-Error "Rename: Cannot determine save format for unknown type '$renameType'."
-                    break # Exit if type is somehow invalid
+                    break
                 }
+
+                # Write the content array to the file, overwriting completely
+                # Use try/catch for the critical file write operation
+                try {
+                    # Ensure directory exists before writing
+                    $targetDir = Split-Path -Path $targetDataFile -Parent
+                    if (-not (Test-Path -Path $targetDir -PathType Container)) {
+                        Write-Debug "Creating directory: $targetDir"
+                        New-Item -Path $targetDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+                    }
+
+                    if ($csvContent.Count -gt 0) { # Check if there's anything to write (at least a header)
+                        Write-Debug "Writing $($csvContent.Count) lines to $targetDataFile"
+                        $csvContent | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
+                    } else {
+                        # This case means the updated list was empty
+                        Write-Warning "Resulting content for $targetDataFile is empty. Clearing file."
+                        Clear-Content -Path $targetDataFile -ErrorAction SilentlyContinue
+                    }
+                } catch {
+                    Write-Error "Rename: Failed to write content to '$targetDataFile'. Error: $($_.Exception.Message)"
+                    break # Exit if file cannot be written
+                }
+                # --- End Re-index and Conditional Save ---
+
+            # This catch handles errors from the file read/filter/reindex/save process
             } catch {
-                # Catch errors specifically from the Re-indexing, Set-Content or Export-Csv operations
-                Write-Error "Rename: Failed during file saving for '$targetDataFile'. Error: $($_.Exception.Message)"
-                break # Exit the main try block if saving failed
+                Write-Error "Rename: Failed during file processing or saving for '$targetDataFile'. Error: $($_.Exception.Message)"
+                break
             }
-            # --- End Conditional Save ---
+            # --- END OF FILE PROCESSING BLOCK ---
 
             # --- Conditional Post-Save Actions ---
             # These actions happen AFTER the file has been successfully saved.
@@ -2102,54 +1553,62 @@ switch ($Command.ToLower()) {
             if ($renameType -eq 'powerpath') {
                 # $reindexedContentToSave was calculated during the save step for paths
 
-                # --- Cache Invalidation --- (Ensure $dataFile is defined earlier in your script)
-                # Example: $dataFile = Join-Path -Path $storageDir -ChildPath "pp_list.csv"
-                if (-not (Test-Path variable:dataFile)) { Write-Warning "Variable 'dataFile' needed for cache invalidation not found." }
-                $groupNameForInvalidation = if ($targetDataFile -ne $dataFile) { [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_' } else { 'default' }
-                # Check if $global:PowerPathSizeCache exists and is a hashtable before using ContainsKey/Remove
-                if ($global:PowerPathSizeCache -is [System.Collections.IDictionary] -and $global:PowerPathSizeCache.ContainsKey($groupNameForInvalidation)) {
-                    Write-Debug "Invalidating size cache for group '$groupNameForInvalidation' due to rename operation."
-                    $global:PowerPathSizeCache.Remove($groupNameForInvalidation)
+                # --- Cache Invalidation --- 
+                if ($PSBoundParameters.ContainsKey('Debug') -and (-not (Test-Path variable:Global:PowerPath_DataFile))) { Write-Warning "Variable 'Global:PowerPath_DataFile' needed for cache invalidation not found." }
+                if ($null -ne $Global:PowerPath_DataFile) { 
+                    $groupNameForInvalidation = if ($targetDataFile -ne $Global:PowerPath_DataFile) { [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_' } else { 'default' }
+                    if ($global:PowerPathSizeCache -is [System.Collections.IDictionary] -and $global:PowerPathSizeCache.ContainsKey($groupNameForInvalidation)) {
+                        Write-Debug "Invalidating size cache for group '$groupNameForInvalidation' due to rename operation."
+                        $global:PowerPathSizeCache.Remove($groupNameForInvalidation)
+                    }
                 }
-                # --- End Cache Invalidation ---
 
                 # --- Update Path Variables ---
                 Write-Debug "Updating path variables after rename using re-indexed data..."
-                if ($null -ne $reindexedContentToSave) { # Ensure the list exists (it should if renameType is powerpath)
-                    foreach ($mapping in $reindexedContentToSave) { # <-- Use $reindexedContentToSave
-                        # Get variable info (name etc.) based on updated file content
-                        # Ensure Get-PowerPathVariableInfo and Set-PowerPathGlobalVariable functions exist
-                        $varInfo = Get-PowerPathVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
-                        $mappingObj = [PSCustomObject]@{ Path = $mapping.Path; VariableInfo = $varInfo }
-                        # Update/Create the actual global variable (e.g., $new12, $test3)
-                        Set-PowerPathGlobalVariable -Mapping $mappingObj
+                if ($null -ne $reindexedContentToSave) { # Ensure the list exists
+                    foreach ($mapping in $reindexedContentToSave) {
+                        try { # Add inner try/catch for robustness
+                            $varInfo = Get-PowerPathVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
+                            $mappingObj = [PSCustomObject]@{ Path = $mapping.Path; VariableInfo = $varInfo }
+                            Set-PowerPathGlobalVariable -Mapping $mappingObj
+                        } catch {
+                            Write-Warning "Rename: Failed to update global variable for Index $($mapping.Index) ('$($mapping.CustomName)' / '$($mapping.Path)'). Error: $($_.Exception.Message)"
+                        }
                     }
                 } else { Write-Warning "Rename: Re-indexed content for variable update was null (This shouldn't happen for paths)." }
-                # --- End Update Path Variables ---
 
-                # Update $global:powerpathMappings only if it was the default list being modified
-                if (($null -ne $dataFile) -and ($targetDataFile -eq $dataFile)) { # Check $dataFile exists
+                # --- Update Global Map Cache ---
+                if ($null -ne $Global:PowerPath_DataFile -and ($targetDataFile -eq $Global:PowerPath_DataFile)) { 
                     if ($null -ne $reindexedContentToSave){
-                         $global:powerpathMappings = $reindexedContentToSave # <-- Use $reindexedContentToSave
-                         Write-Debug "Updated global:powerpathMappings for default list."
-                    } else { Write-Warning "Rename: Re-indexed content for global map update was null (This shouldn't happen for paths)."}
+                        # Create a new list from the reindexed objects, ensuring VariableInfo is populated
+                        $updatedGlobalMappings = [System.Collections.Generic.List[object]]::new()
+                        $reindexedContentToSave | ForEach-Object {
+                            try { # Add inner try/catch
+                                $varInfo = Get-PowerPathVariableInfo -Path $_.Path -PathIndex $_.Index -CustomName $_.CustomName
+                                $updatedGlobalMappings.Add([PSCustomObject]@{ Index=$_.Index; Path=$_.Path; CustomName=$_.CustomName; VariableInfo=$varInfo })
+                            } catch { Write-Warning "Rename: Failed to get VariableInfo for global map update for Index $($_.Index)." }
+                        }
+                        $global:powerpathMappings = $updatedGlobalMappings
+                        Write-Debug "Updated global:powerpathMappings for default list."
+                    } else { Write-Warning "Rename: Re-indexed content for global map update was null."}
                 }
+                # --- End Update Global Map Cache ---
 
-             } elseif ($renameType -eq 'powerpath_commands') {
-                 # --- Create NEW Command Variable ---
-                 # This block uses $NewName (parameter) and $oldValue (from $oldMapping.Path)
-                 Write-Debug "Setting NEW command variable '$NewName'."
-                 if (-not [string]::IsNullOrWhiteSpace($NewName) -and (Test-IsValidVariableName -Name $NewName)) {
-                     if (-not [string]::IsNullOrWhiteSpace($oldValue)) {
-                         try {
-                             $scriptBlock = [ScriptBlock]::Create($oldValue)
-                             Set-Variable -Scope Global -Name $NewName -Value $scriptBlock -Force -Option AllScope -ErrorAction Stop
-                             Write-Debug "Successfully set new command variable '$NewName'."
-                         } catch { Write-Warning "Failed to set new command variable '$NewName'. Error: $($_.Exception.Message)"}
-                     } else { Write-Warning "Cannot set new command variable '$NewName' because original command content was empty."}
-                 } else { Write-Warning "New name '$NewName' is invalid. Cannot set new variable."}
-                 # --- End Create NEW Command Variable ---
-             }
+            } elseif ($renameType -eq 'powerpath_commands') {
+                # --- Create NEW Command Variable ---
+                # CORRECTED: Uses $oldValue which was derived from CommandScript earlier
+                Write-Debug "Setting NEW command variable '$NewName'."
+                if (-not [string]::IsNullOrWhiteSpace($NewName) -and (Test-IsValidVariableName -Name $NewName)) {
+                    if (-not [string]::IsNullOrWhiteSpace($oldValue)) { # $oldValue holds the original CommandScript string
+                        try {
+                            $scriptBlock = [ScriptBlock]::Create($oldValue)
+                            Set-Variable -Scope Global -Name $NewName -Value $scriptBlock -Force -Option AllScope -ErrorAction Stop
+                            Write-Debug "Successfully set new command variable '$NewName'."
+                        } catch { Write-Warning "Failed to set new command variable '$NewName'. Error: $($_.Exception.Message)"}
+                    } else { Write-Warning "Cannot set new command variable '$NewName' because original command content was empty."}
+                } else { Write-Warning "New name '$NewName' is invalid. Cannot set new variable."}
+                # --- End Create NEW Command Variable ---
+            }
             # --- End Conditional Post-Save Actions ---
 
             # --- Final Success Message ---
@@ -2161,18 +1620,22 @@ switch ($Command.ToLower()) {
             } elseif ($fileNameNoExt -match '^pp_(?:list|commands)_(.+)$') {
                 $groupName = $Matches[1]
             }
-            $groupMsg = if ($null -ne $groupName) { "group '$groupName'" } else { 'default list' }
+            $groupMsg = if ($null -ne $groupName) { "in group '$groupName'" } else { 'in default list' }
 
             # Determine item type for message
             $itemType = if ($renameType -eq 'powerpath_commands') { 'command' } else { 'path' }
-            $oldNameForMsg = if($oldVarName){ "'$oldVarName'" } else { "(Name Unknown)" } # $oldVarName determined earlier
-            Write-Host "Renamed $itemType index $Index ($oldNameForMsg) to '$NewName' in $groupMsg"
+            # Use $customNameToMatch (original custom name) for the message
+            $oldNameForMsg = if(-not [string]::IsNullOrEmpty($customNameToMatch)){ "'$customNameToMatch'" } else { "(Original Name Unknown)" }
+            Write-Host "Renamed $itemType index $Index ($oldNameForMsg) to '$NewName' $groupMsg"
             # --- End Output Message ---
+
+        # This is the main Try block's catch
         } catch {
             Write-Error "Rename: An unexpected error occurred: $($_.Exception.Message)"
+            # Optionally add stack trace for debugging: Write-Error ($PSItem | Format-List -Force | Out-String)
             break
         }
-    }
+    } # End Rename block
     'run' {
         # -------------------------------------------------------------
         # Command Object Structure (Blueprint)
@@ -2304,7 +1767,7 @@ switch ($Command.ToLower()) {
                 $commandsToProcess = @(
                 $rawCommandsFromCsv | ForEach-Object -Begin { $script:csvIdx = 0 } -Process {
                 $script:csvIdx++ 
-                $commandPath = $_.Path 
+                $commandPath = $_.CommandScript 
                 $customName = $_.CustomName 
 
                 # Filter out empty/whitespace command paths here
