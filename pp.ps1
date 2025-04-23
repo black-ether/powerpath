@@ -155,6 +155,15 @@ if ($configFilePath -and (Test-Path $configFilePath)) {
 }
 #endregion #---Script Initialization and Configuration---# 
 
+#region #---Import Modules---# 
+$helpModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\help'
+$helpModulePath = Join-Path -Path $helpModuleDir -ChildPath 'PP.Help.psm1'
+$executionModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\PowerPath'
+$executionModulePath = Join-Path -Path $executionModuleDir -ChildPath 'PP.Execution.psm1'
+Import-Module -Name $helpModulePath -Force -ErrorAction Continue
+Import-Module -Name $executionModulePath -Force -Scope Global -ErrorAction Stop
+#endregion #---Import Modules---#
+
 #region #---Parameter Parsing and Initial Behavior---# 
 # --- 1. Handle Help Switch FIRST ---
 if ($PSCmdlet.ParameterSetName -eq 'HelpSwitch') {
@@ -179,15 +188,6 @@ if ($PSBoundParameters.ContainsKey('Command') -and $Command -eq 'ls') {
     $Command = 'List'
 }
 #endregion #---Parameter Parsing and Initial Behavior---#
-
-#region #---Import Modules---# 
-$helpModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\help'
-$helpModulePath = Join-Path -Path $helpModuleDir -ChildPath 'PP.Help.psm1'
-$executionModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\PowerPath'
-$executionModulePath = Join-Path -Path $executionModuleDir -ChildPath 'PP.Execution.psm1'
-Import-Module -Name $helpModulePath -Force -ErrorAction Continue
-Import-Module -Name $executionModulePath -Force -Scope Global -ErrorAction Stop
-#endregion #---Import Modules---#
 
 #region #---Global State Initialization and Directory Setup---#
 $global:powerpathMappings = Get-PowerPathMappings
@@ -218,6 +218,7 @@ if (($Command -in 'add', 'remove', 'rename') -and (-not ($env:PP_IS_NESTED_RUN -
 
 switch ($Command.ToLower()) {
     'add' {
+        #region ADD COMMAND
         Write-Debug "DEBUG: Add command detected. Set: $($PSCmdlet.ParameterSetName)"
         # --- Initialize variables ---
         $resolvedPathToAdd = $null
@@ -511,8 +512,10 @@ switch ($Command.ToLower()) {
     } else {
         Write-Warning "Unrecognized parameter set for 'Add' command: $($PSCmdlet.ParameterSetName)"
     }break
+    #endregion ADD COMMAND
     } 
     'list' {
+        #region LIST COMMAND
         Write-Debug "DEBUG: List command detected. Set: $($PSCmdlet.ParameterSetName)"
         if ($ListCommands) {
         # This block determines WHICH files to process and puts them in $filesToProcess
@@ -883,9 +886,11 @@ switch ($Command.ToLower()) {
         }
         # --- End of Cache Cleanup ---
          Write-Host "" # Footer Space
+         #endregion LIST COMMAND
     }
 }
     'remove' {
+        #region REMOVE COMMAND
         Write-Debug "DEBUG: Remove command detected. Set: $($PSCmdlet.ParameterSetName)"
 
         if ($Index -le 0) { Write-Error "Invalid index"; break }
@@ -1171,7 +1176,6 @@ switch ($Command.ToLower()) {
                 # This ensures remaining variables reflect correct indices after removal
                 Write-Debug "Updating path variables after remove using re-indexed data..."
                 if ($null -ne $reindexedContentToSave) { # Use the list re-indexed during the save step
-                    # It's crucial that Get-PowerPathVariableInfo and Set-PowerPathGlobalVariable are robust
                     foreach ($mapping in $reindexedContentToSave) {
                         try { # Add inner try/catch for robustness
                             $varInfo = Get-PowerPathVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
@@ -1233,8 +1237,10 @@ switch ($Command.ToLower()) {
             Write-Error "Failed to remove item at index $Index. Error: $($_.Exception.Message)"
             # Consider logging $PSItem.ScriptStackTrace here if debugging complex issues
         }
-    } # End Remove block
+        #endregion REMOVE COMMAND
+    }
     'rename' {
+        #region RENAME COMMAND
         Write-Debug "DEBUG: Rename command detected. Set: $($PSCmdlet.ParameterSetName)"
 
         # --- Initial Parameter Validation ---
@@ -1635,7 +1641,8 @@ switch ($Command.ToLower()) {
             # Optionally add stack trace for debugging: Write-Error ($PSItem | Format-List -Force | Out-String)
             break
         }
-    } # End Rename block
+        #endregion RENAME COMMAND
+    } 
     'run' {
         # -------------------------------------------------------------
         # Command Object Structure (Blueprint)
@@ -1658,6 +1665,7 @@ switch ($Command.ToLower()) {
         #     ExecutedInParallel = $false # Boolean: Whether it ran via ForEach-Object -Parallel
         # }
         # -------------------------------------------------------------
+        #region RUN COMMAND
         $inputsToResolve = @()
         if ($PSBoundParameters.ContainsKey('CmdListName')) {
             foreach ($item in $CmdListName) {
@@ -2143,6 +2151,7 @@ switch ($Command.ToLower()) {
             } # End foreach ($reportListName in $allResultsByList.Keys | Sort-Object)
         } # End else (results exist)
         Write-Host "-----------------------------" -ForegroundColor Cyan
+        #endregion RUN COMMAND
     }
     'help' {
         Show-Help
