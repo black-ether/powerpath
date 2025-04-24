@@ -1,3 +1,23 @@
+<#
+  File: PowerPath.ps1
+  Purpose: A script for managing command and path bookmarks with conditional execution in PowerShell.
+
+  Copyright 2025 Black-Ether (JoJo)
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+#>
+
+
 [CmdletBinding(DefaultParameterSetName = 'Default')]
 param(
     # --- Command Parameter ---
@@ -11,8 +31,9 @@ param(
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Rename')]
     [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'RunCommand')]
+    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Set')]
     [Parameter(Mandatory = $false, Position = 0, ParameterSetName = 'Default')]
-    [ValidateSet('Add', 'List', 'Remove', 'Rename','Run', 'Help', 'ls', IgnoreCase = $true)]
+    [ValidateSet('Add', 'List', 'Remove', 'Rename','Run','Set', 'Help', 'ls', IgnoreCase = $true)]
     [string]$Command,
 
     # --- Path Parameter ---
@@ -21,6 +42,7 @@ param(
     [Alias('p')]
     [string]$Path = $PWD.Path,
 
+    [Parameter(Mandatory = $true, ParameterSetName = 'Set')]
     [Parameter(Mandatory = $true, Position = 2, ParameterSetName = 'AddWithName')]
     [Parameter(Mandatory = $true, ParameterSetName = 'AddCommand')] 
     [Alias("N")] 
@@ -34,6 +56,7 @@ param(
     [Parameter(Mandatory = $false, ParameterSetName = 'AddCommand')]
     [Parameter(Mandatory = $false, ParameterSetName = 'AddDefault')]
     [Parameter(Mandatory = $false, ParameterSetName = 'AddWithName')]
+    [Parameter(Mandatory = $false, ParameterSetName = 'Set')] 
     [Alias('g')]
     [string]$Group,
 
@@ -84,6 +107,11 @@ param(
      [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')]
      [Alias('i')]
      [int]$RunTimeIteration,
+
+     [Parameter(Mandatory = $true, ParameterSetName = 'Set')]
+     [AllowEmptyString()] # Allow setting condition to empty/null to remove it
+     [Alias('when')]
+     [string]$Condition,
 
     # --- Help Switch Parameter ---
     [Parameter(Mandatory = $true, ParameterSetName = 'HelpSwitch')]
@@ -1752,6 +1780,54 @@ switch ($Command.ToLower()) {
         # --- End Resolve Inputs ---
 
         # --- Main Execution ---
+        function Test-CommandConditionFromDefaultCsv {
+            param(
+                [Parameter(Mandatory=$true)]
+                [string]$CommandName, # The CustomName/VariableName to look up
+        
+                [Parameter(Mandatory=$true)]
+                [string]$DefaultCsvPath, # Path from $Global:PowerPath_DefaultCommandFile
+        
+                # Output variable to store potential evaluation error message
+                [ref]$ConditionErrorMsg
+            )
+        
+            $conditionString = $null
+            # Silently check default CSV
+            if (Test-Path -LiteralPath $DefaultCsvPath -PathType Leaf) {
+                try {
+                    $defaultCommands = Import-Csv -LiteralPath $DefaultCsvPath -ErrorAction SilentlyContinue # Suppress import errors
+                    if ($null -ne $defaultCommands) {
+                        $csvEntry = $defaultCommands | Where-Object { $_.CustomName -ceq $CommandName } # Case-sensitive match
+                        if ($null -ne $csvEntry -and $csvEntry.PSObject.Properties.Name -contains 'Condition') {
+                            $conditionString = $csvEntry.Condition
+                        }
+                    }
+                } catch {
+                    Write-Warning "Error reading or parsing default command CSV '$DefaultCsvPath' while checking condition for '$CommandName': $($_.Exception.Message)"
+                }
+            }
+        
+            # Evaluate condition if found
+            if (-not [string]::IsNullOrWhiteSpace($conditionString)) {
+                Write-Verbose "Evaluating Condition from default CSV for '$CommandName': $conditionString"
+                try {
+                    $condBlock = [ScriptBlock]::Create($conditionString)
+                    $conditionResult = $condBlock.InvokeReturnAsIs()
+                    $run = [bool]$conditionResult
+                    Write-Verbose "Condition from default CSV result for '$CommandName': $run"
+                    return $run # Return $true or $false based on evaluation
+                } catch {
+                    $errorMessage = "Condition evaluation FAILED (from default CSV) for '$CommandName'. Condition: '$conditionString'. Error: $($_.Exception.Message)."
+                    Write-Warning $errorMessage
+                    $ConditionErrorMsg.Value = $errorMessage # Pass error message back via reference parameter
+                    return $false # Treat evaluation error as condition false
+                }
+            } else {
+                # No condition found in default CSV for this command name
+                return $true # Default to run if no condition defined
+            }
+        }
         $allResultsByList = @{} # For final report
         $script:StopPPRun = $false # Reset stop flag for this run
 
@@ -1880,50 +1956,114 @@ switch ($Command.ToLower()) {
                                      $cmdInfo.RuntimeIndex = $iter
                                      $cmdInfo.ExecutedInParallel = $false
                                      
-                                      # --- >>> ADDED: Condition Evaluation Logic <<< ---
-                                    $shouldRun = $true
+                                    # --- >>>  Condition Evaluation Logic (Handles Variables & Lists) <<< ---
+                                    $shouldRun = $true # Default assumption
                                     $conditionEvaluationError = $null
                                     $conditionString = $null
+                                    $evaluatedViaPattern = $false # Flag to see if we handled it via {$VarName}
 
-                                    # Check if the Condition property exists and has a value
-                                    if ($cmdInfo.PSObject.Properties.Name -contains 'Condition') {
-                                        $conditionString = $cmdInfo.Condition
-                                    }
+                                    # --- Step 1: Get the Condition String Source ---
+                                    if ($action.Type -eq 'list') {
+                                        # For lists, the condition comes directly from the CSV row data (if exists)
+                                        if ($cmdInfo.PSObject.Properties.Name -contains 'Condition') {
+                                            $conditionString = $cmdInfo.Condition
+                                            Write-Verbose "[$cmdIdx] Found Condition property from list item '$($cmdInfo.CustomName)'."
+                                        } else {
+                                            Write-Verbose "[$cmdIdx] No Condition property found for list item '$($cmdInfo.CustomName)'."
+                                            $conditionString = $null # Ensure it's null if property missing
+                                        }
+                                    } elseif ($action.Type -eq 'command') {
+                                        # For command variables, look up the condition in the DEFAULT CSV
+                                        Write-Verbose "[$cmdIdx] Action type is 'command' for '$($cmdInfo.CustomName)', looking up condition in default CSV..."
+                                        $defaultCsvPath = $Global:PowerPath_DefaultCommandFile
+                                        if (Test-Path -LiteralPath $defaultCsvPath -PathType Leaf) {
+                                            try {
+                                                $defaultCommands = Import-Csv -LiteralPath $defaultCsvPath -ErrorAction SilentlyContinue # Suppress import errors
+                                                if ($null -ne $defaultCommands) {
+                                                    $csvEntry = $defaultCommands | Where-Object { $_.CustomName -ceq $cmdInfo.CustomName } # Case-sensitive match
+                                                    if ($null -ne $csvEntry -and $csvEntry.PSObject.Properties.Name -contains 'Condition') {
+                                                        $conditionString = $csvEntry.Condition # Get condition from default CSV
+                                                        Write-Verbose "[$cmdIdx] Found matching entry with condition in default CSV for '$($cmdInfo.CustomName)'."
+                                                    } else {
+                                                        Write-Verbose "[$cmdIdx] No matching entry or condition column found in default CSV for '$($cmdInfo.CustomName)'."
+                                                    }
+                                                }
+                                            } catch {
+                                                Write-Warning "Error reading or parsing default command CSV '$defaultCsvPath' while checking condition for variable '$($cmdInfo.CustomName)': $($_.Exception.Message)"
+                                                # Continue, $conditionString remains null
+                                            }
+                                        } else {
+                                            Write-Verbose "[$cmdIdx] Default command CSV not found at '$defaultCsvPath'."
+                                        }
+                                    } # End getting condition string source
 
+                                    # --- Step 2: Evaluate the obtained Condition String (if any) ---
                                     if (-not [string]::IsNullOrWhiteSpace($conditionString)) {
-                                        Write-Verbose "[$cmdIdx] Evaluating Condition for '$($cmdInfo.CustomName)': $conditionString"
-                                        try {
-                                            $condBlock = [ScriptBlock]::Create($conditionString)
-                                            # Use InvokeReturnAsIs for potentially non-boolean results before casting
-                                            $conditionResult = $condBlock.InvokeReturnAsIs()
-                                            $shouldRun = [bool]$conditionResult
-                                            Write-Verbose "[$cmdIdx] Condition result for '$($cmdInfo.CustomName)': $shouldRun"
-                                        } catch {
-                                            $errorMessage = "Condition evaluation FAILED for '$($cmdInfo.CustomName)'. Condition: '$conditionString'. Error: $($_.Exception.Message). Command will be skipped."
-                                            Write-Warning $errorMessage
-                                            $shouldRun = $false
-                                            # Capture the error message for the report
-                                            $conditionEvaluationError = $errorMessage
+                                        # First, check for {$VarName} pattern
+                                        if ($conditionString -match '^{\s*\$([a-zA-Z_][a-zA-Z0-9_]*)\s*}$') {
+                                            $variableName = $Matches[1]
+                                            Write-Verbose "[$cmdIdx] Condition string '$conditionString' matches variable pattern for `$${variableName}."
+                                            $variable = Get-Variable -Name $variableName -Scope Global -ErrorAction SilentlyContinue
+                                            if ($null -ne $variable -and $variable.Description -eq 'PowerPathCommandVar') {
+                                                # Execute the PP Variable
+                                                Write-Verbose "[$cmdIdx] Variable `$${variableName}` is a PowerPathCommandVar. Executing..."
+                                                try {
+                                                    $result = & $variable.Value
+                                                    $shouldRun = [bool]$result
+                                                    $evaluatedViaPattern = $true
+                                                    Write-Verbose "[$cmdIdx] PP Variable execution result: $result -> shouldRun: $shouldRun"
+                                                } catch { /* Error handling as before */ $shouldRun = $false; $conditionEvaluationError = "..."; $evaluatedViaPattern = $true; }
+                                            } else {
+                                                Write-Verbose "[$cmdIdx] Variable `$${variableName}` not found or not PPVar. Evaluating as standard PS."
+                                                # Fall through to standard evaluation below
+                                            }
+                                        } # End {$VarName} check
+
+                                        # If not handled by pattern, evaluate as standard PowerShell
+                                        if (-not $evaluatedViaPattern) {
+                                            Write-Verbose "[$cmdIdx] Evaluating condition as standard PowerShell: $conditionString"
+                                            try {
+                                                $condBlock = [ScriptBlock]::Create($conditionString)
+                                                $result = $condBlock.InvokeReturnAsIs()
+                                                $shouldRun = [bool]$result
+                                                Write-Verbose "[$cmdIdx] Standard PS condition result: $result -> shouldRun: $shouldRun"
+                                            } catch { /* Error handling as before */ $shouldRun = $false; $conditionEvaluationError = "..."; }
                                         }
                                     } else {
-                                        Write-Verbose "[$cmdIdx] Condition for '$($cmdInfo.CustomName)' is empty or missing, proceeding."
+                                        # Condition string was empty/null from source, default to run
                                         $shouldRun = $true
+                                        Write-Verbose "[$cmdIdx] No condition string found or string was empty, defaulting to run."
+                                    } # End condition evaluation
+
+                                    # --- Skip Handling (uses $shouldRun determined above) ---
+                                    if (-not $shouldRun) {
+                                        $listSkipConditionCount++
+                                        # Create the skipped result object (using Add-Member fix)
+                                        $skippedResult = $cmdInfo | Select-Object *
+                                        $skippedResult | Add-Member -MemberType NoteProperty -Name Status       -Value 'SkippedCondition' -Force
+                                        # ... Add other standard properties ...
+                                        $skippedResult | Add-Member -MemberType NoteProperty -Name ErrorRecord  -Value $conditionEvaluationError -Force
+                                        $currentListResults.Add($skippedResult)
+
+                                        # Real-time output for condition skip
+                                        $isSingleCommandAction = ($action.Type -eq 'command') # Need $action here
+                                        $showOutput = (-not $isSingleCommandAction) -or ($VerbosePreference -ne 'SilentlyContinue')
+                                        if ($showOutput) { Write-Host "[$cmdIdx] Skipping > [$($cmdInfo.CustomName)]... ⚪ (Condition)" -ForegroundColor Gray }
+                                        continue # Skip to the next command
                                     }
+                                    # --- <<< END CORRECTED Condition Evaluation Logic <<< ---
 
                                     if (-not $shouldRun) {
                                         $listSkipConditionCount++ # Increment specific counter
 
                                         # Create the skipped result object
                                         $skippedResult = $cmdInfo | Select-Object * # Copy base info
-                                        # --- FIX: Add standard result properties before setting ---
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name Status       -Value 'SkippedCondition' -Force # Set the new status
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name StartTime    -Value $null -Force
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name EndTime      -Value $null -Force
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name Duration     -Value ([TimeSpan]::Zero) -Force
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name Output       -Value $null -Force
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name ErrorRecord  -Value $conditionEvaluationError -Force # Store condition error if any
-                                        # --- END FIX ---
-
                                         $currentListResults.Add($skippedResult)
 
                                         # --- Real-time output for condition skip ---
@@ -1990,6 +2130,8 @@ switch ($Command.ToLower()) {
                                 $collectedResults = $commandsToExecute | ForEach-Object -Parallel {
                                     # --- Inside the Parallel Thread ---
                                     $threadContext = $using:parallelContext
+                                    $parentAction = $using:action # Get the action type (list or command)
+                                    $defaultCsvPath = $using:Global:PowerPath_DefaultCommandFile # Get default path
                                     $cmdInfo = $_
                                     $modPath = $using:executionModulePath # Get module path from outer scope
 
@@ -2000,43 +2142,108 @@ switch ($Command.ToLower()) {
                                         $threadContext.GlobalVars | ForEach-Object { try { Set-Variable -Name $_.Name -Value $_.Value -Scope Global -Force -ErrorAction Stop } catch { Write-Warning "Failed to inject variable '$($_.Name)'. Error: $($_.Exception.Message)" } }
                                     }
 
-                                    # --- >>> Parallel Condition Evaluation Logic <<< ---
-                                    $shouldRun = $true
+                                    $shouldRun = $true # Default assumption
                                     $conditionEvaluationError = $null
                                     $conditionString = $null
+                                    $evaluatedViaPattern = $false # Flag
 
-                                    if ($cmdInfo.PSObject.Properties.Name -contains 'Condition') {
-                                        $conditionString = $cmdInfo.Condition
-                                    }
-
-                                    if (-not [string]::IsNullOrWhiteSpace($conditionString)) {
-                                        # Write-Host "PARALLEL-DEBUG: [$($cmdInfo.OriginalIndex)] Evaluating Condition '$($cmdInfo.CustomName)'" # Uncomment for deep debugging
-                                        try {
-                                            $condBlock = [ScriptBlock]::Create($conditionString)
-                                            $conditionResult = $condBlock.InvokeReturnAsIs() # Evaluate in this thread's scope
-                                            $shouldRun = [bool]$conditionResult
-                                        } catch {
-                                            $errorMessage = "PARALLEL-WARN: Condition evaluation FAILED for '$($cmdInfo.CustomName)'. Condition: '$conditionString'. Error: $($_.Exception.Message). Command will be skipped."
-                                            Write-Warning $errorMessage # Log warning from thread
-                                            $shouldRun = $false
-                                            $conditionEvaluationError = $errorMessage # Capture simple message for ErrorRecord
+                                    # --- Step 1: Get the Condition String Source ---
+                                    if ($parentAction.Type -eq 'list') {
+                                        if ($cmdInfo.PSObject.Properties.Name -contains 'Condition') {
+                                            $conditionString = $cmdInfo.Condition
+                                            # Write-Host "PARALLEL-DEBUG: Found Condition property from list item '$($cmdInfo.CustomName)'."
+                                        } else {
+                                            # Write-Host "PARALLEL-DEBUG: No Condition property found for list item '$($cmdInfo.CustomName)'."
+                                            $conditionString = $null
                                         }
-                                    }
+                                    } elseif ($parentAction.Type -eq 'command') {
+                                        # Write-Host "PARALLEL-DEBUG: Action type is 'command' for '$($cmdInfo.CustomName)', looking up condition in default CSV..."
+                                        if (Test-Path -LiteralPath $defaultCsvPath -PathType Leaf) {
+                                            try {
+                                                $defaultCommands = Import-Csv -LiteralPath $defaultCsvPath -ErrorAction SilentlyContinue
+                                                if ($null -ne $defaultCommands) {
+                                                    $csvEntry = $defaultCommands | Where-Object { $_.CustomName -ceq $cmdInfo.CustomName }
+                                                    if ($null -ne $csvEntry -and $csvEntry.PSObject.Properties.Name -contains 'Condition') {
+                                                        $conditionString = $csvEntry.Condition
+                                                        # Write-Host "PARALLEL-DEBUG: Found condition in default CSV for '$($cmdInfo.CustomName)'."
+                                                    } # else { Write-Host "PARALLEL-DEBUG: No matching entry/condition in default CSV for '$($cmdInfo.CustomName)'." }
+                                                }
+                                            } catch {
+                                                Write-Warning "PARALLEL-WARN: Error reading default CSV '$defaultCsvPath' for '$($cmdInfo.CustomName)': $($_.Exception.Message)"
+                                            }
+                                        } # else { Write-Host "PARALLEL-DEBUG: Default command CSV not found at '$defaultCsvPath'." }
+                                    } # End getting condition string source
 
+                                    # --- Step 2: Evaluate the obtained Condition String (if any) ---
+                                    if (-not [string]::IsNullOrWhiteSpace($conditionString)) {
+                                        # First, check for {$VarName} pattern
+                                        if ($conditionString -match '^{\s*\$([a-zA-Z_][a-zA-Z0-9_]*)\s*}$') {
+                                            $variableName = $Matches[1]
+                                            # Write-Host "PARALLEL-DEBUG: Condition matches variable pattern for `$${variableName}."
+                                            # IMPORTANT: Access GVA-injected variables directly, no need for Get-Variable -Scope Global here
+                                            #            Assumes GVA injection happened before this point.
+                                            if (Test-Path "variable:\Global:$variableName") { # Check if global var exists in this runspace
+                                                $variableValue = (Get-Variable -Name $variableName -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
+                                                $variableObject = (Get-Variable -Name $variableName -Scope Global -ErrorAction SilentlyContinue) # Get object for Description check
+
+                                                if ($null -ne $variableObject -and $variableObject.Description -eq 'PowerPathCommandVar' -and $variableValue -is [ScriptBlock]) {
+                                                    # Execute the PP Variable
+                                                    # Write-Host "PARALLEL-DEBUG: Variable `$${variableName}` is a PPVar. Executing..."
+                                                    try {
+                                                        # Note: Make sure $variableValue actually holds the ScriptBlock
+                                                        $result = & $variableValue
+                                                        $shouldRun = [bool]$result
+                                                        $evaluatedViaPattern = $true
+                                                        # Write-Host "PARALLEL-DEBUG: PP Variable execution result: $result -> shouldRun: $shouldRun"
+                                                    } catch {
+                                                        $errorMessage = "PARALLEL-WARN: Error executing PPVar `$${variableName} as condition: $($_.Exception.Message)"
+                                                        Write-Warning $errorMessage
+                                                        $shouldRun = $false; $conditionEvaluationError = $errorMessage; $evaluatedViaPattern = $true
+                                                    }
+                                                } else {
+                                                    # Write-Host "PARALLEL-DEBUG: Variable `$${variableName}` not found/not PPVar/not ScriptBlock. Evaluating '$conditionString' as standard PS."
+                                                    # Fall through
+                                                }
+                                            } else {
+                                                 # Write-Host "PARALLEL-DEBUG: Global Variable `$${variableName}` not found. Evaluating '$conditionString' as standard PS."
+                                                 # Fall through
+                                            }
+                                        } # End {$VarName} check
+
+                                        # If not handled by pattern, evaluate as standard PowerShell
+                                        if (-not $evaluatedViaPattern) {
+                                            # Write-Host "PARALLEL-DEBUG: Evaluating condition as standard PS: $conditionString"
+                                            try {
+                                                $condBlock = [ScriptBlock]::Create($conditionString)
+                                                $result = $condBlock.InvokeReturnAsIs()
+                                                $shouldRun = [bool]$result
+                                                # Write-Host "PARALLEL-DEBUG: Standard PS condition result: $result -> shouldRun: $shouldRun"
+                                            } catch {
+                                                $errorMessage = "PARALLEL-WARN: Error evaluating standard PS condition '$conditionString': $($_.Exception.Message)"
+                                                Write-Warning $errorMessage
+                                                $shouldRun = $false; $conditionEvaluationError = $errorMessage
+                                            }
+                                        }
+                                    } else {
+                                        # Condition string was empty/null from source, default to run
+                                        $shouldRun = $true
+                                        # Write-Host "PARALLEL-DEBUG: No condition string found or string was empty, defaulting to run."
+                                    } # End condition evaluation
+
+                                    # --- Skip Handling (uses $shouldRun determined above) ---
                                     if (-not $shouldRun) {
-                                        # Create and return the skipped result object due to condition
+                                        # Create the skipped result object (using Add-Member fix)
                                         $skippedResult = $cmdInfo | Select-Object *
-                                        # FIX: Add standard result properties
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name Status       -Value 'SkippedCondition' -Force
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name StartTime    -Value $null -Force
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name EndTime      -Value $null -Force
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name Duration     -Value ([TimeSpan]::Zero) -Force
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name Output       -Value $null -Force
-                                        $skippedResult | Add-Member -MemberType NoteProperty -Name ErrorRecord  -Value $conditionEvaluationError -Force
-
-                                        return $skippedResult # Exit this thread's execution for this command
+                                        $skippedResult | Add-Member -MemberType NoteProperty -Name ErrorRecord  -Value $conditionEvaluationError -Force # Store error if any
+                                        return $skippedResult # Exit this thread's execution
                                     }
-                                    # --- <<< END Parallel Condition Evaluation Logic <<< ---
+                                    # --- <<< END CORRECTED Parallel Condition Evaluation Logic <<< ---
+
 
                                     # Check for break signal BEFORE executing
                                     if ($threadContext.Sync.Break -and $threadContext.BreakOnError) {
@@ -2207,6 +2414,118 @@ switch ($Command.ToLower()) {
              } # End foreach reportListName
         } else { Write-Host " (No command lists/variables were processed or generated reportable results)" }
         Write-Host "-----------------------------" -ForegroundColor Cyan
+        #endregion
+    }
+    'set' { 
+        #region SET COMMAND
+        Write-Debug "DEBUG: Set command detected. Set: $($PSCmdlet.ParameterSetName)"
+        # Check if it's our specific set command for conditions
+        # (In the future, you might add more 'set' operations here)
+        if ($PSCmdlet.ParameterSetName -eq 'Set') {
+            # --- Logic for setting/updating condition ---
+            $groupNameForMsg = $null # For messages
+
+            # 1. Determine Target Command CSV File
+            $targetCsvPath = $null
+            if ($PSBoundParameters.ContainsKey('Group')) {
+                $groupNameForMsg = $Group # Keep original casing for message
+                $targetCsvPath = Join-Path $Global:PowerPath_CommandDataDir "pp_commands_$($Group.ToLower()).csv"
+                Write-Debug "Targeting command group: '$groupNameForMsg' -> File: $targetCsvPath"
+            } else {
+                $targetCsvPath = $Global:PowerPath_DefaultCommandFile # Use default file path
+                Write-Debug "Targeting default command file: $targetCsvPath"
+            }
+
+            # 2. Check if CSV exists
+            if (-not (Test-Path -LiteralPath $targetCsvPath -PathType Leaf)) {
+                $groupMsg = if ($groupNameForMsg) { " group '$groupNameForMsg'" } else { " default commands" }
+                Write-Error "Cannot set condition: Command file for$groupMsg not found at '$targetCsvPath'."
+                break # Exit the 'set' case
+            }
+
+            # 3. Import the CSV data
+            $commands = $null
+            try {
+                # Use -LiteralPath to handle potential special characters
+                $commands = Import-Csv -LiteralPath $targetCsvPath -ErrorAction Stop
+                Write-Debug "Imported $($commands.Count) commands from $targetCsvPath"
+            } catch {
+                Write-Error "Failed to import commands from '$targetCsvPath'. Error: $($_.Exception.Message)"
+                break # Exit the 'set' case
+            }
+
+            # Handle potentially empty CSV after import
+            if ($null -eq $commands) { $commands = @() } # Ensure it's an empty array, not null
+
+            # 4. Find the command by CustomName (case-sensitive match for reliability)
+            #    If you want case-insensitive, use: -eq $Name
+            $commandToUpdate = $commands | Where-Object { $_.CustomName -ceq $Name } # Use -ceq for case-sensitive
+
+            # 5. Handle if command not found
+            if ($null -eq $commandToUpdate) {
+                $groupMsg = if ($groupNameForMsg) { " in group '$groupNameForMsg'" } else { "" }
+                Write-Error "Command '$Name' not found$groupMsg."
+                break # Exit the 'set' case
+            }
+            # Note: Assuming no duplicates due to 'add' overwriting. If duplicates were possible, check $commandToUpdate.Count here.
+
+            # 6. Ensure 'Condition' Column exists in the data
+            if ($commands.Count -gt 0 -and $commands[0].PSObject.Properties.Name -notcontains 'Condition') {
+                Write-Verbose "Adding 'Condition' column to in-memory data before update..."
+                foreach ($cmd in $commands) {
+                    # Add empty string as default. Null might cause issues with Export-Csv in some PS versions.
+                    $cmd | Add-Member -MemberType NoteProperty -Name Condition -Value "" -Force
+                }
+                Write-Debug "Finished adding 'Condition' property to all loaded command objects."
+            } elseif ($commands.Count -eq 0) {
+                Write-Debug "CSV file was empty or header-only, proceeding to update found command (this case shouldn't be hit if commandToUpdate was found)."
+                # This state is unlikely if commandToUpdate was found, but good to acknowledge.
+                # We might need to add the Condition property directly to commandToUpdate if $commands was empty.
+                # Let's ensure the property exists on the specific object just in case.
+                if ($commandToUpdate.PSObject.Properties.Name -notcontains 'Condition') {
+                    $commandToUpdate | Add-Member -MemberType NoteProperty -Name Condition -Value "" -Force
+                }
+            }
+
+
+            # 7. Update the Condition property for the target command
+            try {
+                $commandToUpdate.Condition = $Condition # $Condition from parameter, AllowEmptyString is true
+                Write-Debug "Updated condition in memory for '$Name' to '$Condition'"
+            } catch {
+                Write-Error "Failed to update condition property for '$Name' in memory. Error: $($_.Exception.Message)"
+                break
+            }
+
+
+            # 8. Export the modified data back to CSV
+            try {
+                Write-Debug "Exporting updated command list back to '$targetCsvPath'"
+                # Ensure consistent export even if only one command exists
+                $exportInput = if ($commands.Count -eq 1 -and $commands[0] -eq $commandToUpdate) {
+                                ,$commandToUpdate # Force Export-Csv to treat single object as array
+                            } else {
+                                $commands
+                            }
+                # Select only expected columns to avoid extra PSObject properties, ensure Condition is included if added
+                $exportColumns = @('Index', 'CommandScript', 'CustomName') # Base columns
+                if (($commands.Count -gt 0 -and $commands[0].PSObject.Properties.Name -contains 'Condition') -or `
+                    ($commandToUpdate.PSObject.Properties.Name -contains 'Condition')) {
+                    $exportColumns += 'Condition'
+                }
+
+                $exportInput | Select-Object $exportColumns | Export-Csv -LiteralPath $targetCsvPath -NoTypeInformation -Force -ErrorAction Stop
+                $groupMsg = if ($groupNameForMsg) { " in group '$groupNameForMsg'" } else { "" }
+                Write-Host "Successfully updated condition for '$Name'$groupMsg." -ForegroundColor Green
+            } catch {
+                Write-Error "Failed to export updated commands to '$targetCsvPath'. Error: $($_.Exception.Message)"
+                break # Exit the 'set' case
+            }
+            # --- End logic for Set Condition ---
+        } else {
+            Write-Error "Unsupported parameter combination for the 'set' command."
+            # Add more 'elseif ($PSCmdlet.ParameterSetName -eq ...)' here for future 'set' operations
+        }
         #endregion
     }
     'help' {

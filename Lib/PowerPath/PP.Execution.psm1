@@ -82,7 +82,6 @@ function Set-PowerPathGlobalVariable {
     }
 }
 function Invoke-CommandTracked {
-    
     [CmdletBinding()]
     param(
         [Parameter(Mandatory=$true)]
@@ -91,62 +90,45 @@ function Invoke-CommandTracked {
         [Parameter(Mandatory=$false)]
         [bool]$CaptureOutput = $true
     )
-
     $result = $CommandInfo | Select-Object *
-
     $result | Add-Member -MemberType NoteProperty -Name Status -Value 'Failure' -Force 
     $result | Add-Member -MemberType NoteProperty -Name StartTime -Value $null -Force
     $result | Add-Member -MemberType NoteProperty -Name EndTime -Value $null -Force
     $result | Add-Member -MemberType NoteProperty -Name Duration -Value $null -Force
     $result | Add-Member -MemberType NoteProperty -Name Output -Value $null -Force
     $result | Add-Member -MemberType NoteProperty -Name ErrorRecord -Value $null -Force
-    # Ensure RuntimeIndex exists, defaulting to 1 if not provided by caller
     if (-not $result.PSObject.Properties.Name.Contains('RuntimeIndex')) {
         $result | Add-Member -MemberType NoteProperty -Name RuntimeIndex -Value 1 -Force
     }
-
-
-    # Prepare for execution
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     $result.StartTime = Get-Date
     $capturedOutput = if ($CaptureOutput) { @() } else { $null }
     $powershellError = $null
-
     try {
         if ([string]::IsNullOrWhiteSpace($result.CommandString)) {
             throw "CommandString cannot be null or empty."
         }
-
         $scriptBlock = [ScriptBlock]::Create($result.CommandString)
-
         $Error.Clear()
-
         Write-Verbose "Executing: $($result.CommandString)"
-
         if ($CaptureOutput) {
             $capturedOutput = & $scriptBlock 2>&1
         } else {
             & $scriptBlock 2>&1 | Out-Null
         }
-
-        # Capture any errors that occurred during execution ($Error gets populated automatically)
-        $powershellError = @($Error) # Make a copy
-
-        # --- Status Determination ---
+        $powershellError = @($Error) 
         if ($? -and $powershellError.Count -eq 0) {
             $result.Status = 'Success'
             Write-Verbose "Command Success (Index: $($result.OriginalIndex))"
         } else {
             $result.Status = 'Failure' 
             if ($powershellError.Count -gt 0) {
-                 # Prioritize terminating errors if available, otherwise take the first error
                  $result.ErrorRecord = $powershellError | Where-Object { $null -ne $_.Exception  } | Select-Object -First 1
                  if($null -eq $result.ErrorRecord) {
                     $result.ErrorRecord = $powershellError[0]
                  }
                  Write-Verbose "Command Failure (Index: $($result.OriginalIndex)). Error: $($result.ErrorRecord.Exception.Message)"
             } else {
-                 # Should be rare if $? is $false, but capture a generic error if $Error was empty
                  $result.ErrorRecord = [System.Management.Automation.ErrorRecord]::new(
                         [System.Exception]::new("Command failed (`$?=false`) but `$Error was empty."),
                         "CommandImplicitFailure",
@@ -156,9 +138,7 @@ function Invoke-CommandTracked {
                  Write-Verbose "Command Failure (Index: $($result.OriginalIndex)). `$?=false` but `$Error was empty."
             }
         }
-
     } catch {
-        # Catch errors from [ScriptBlock]::Create, parameter validation, or other unexpected issues
         Write-Verbose "Caught Exception during execution attempt (Index: $($result.OriginalIndex)). Error: $($_.Exception.Message)"
         $result.Status = 'Failure'
         if ($null -eq $result.ErrorRecord) {
@@ -172,7 +152,6 @@ function Invoke-CommandTracked {
             $result.Output = $capturedOutput
         }
     }
-
     return $result
 }
 function Set-PowerPathList {
@@ -182,38 +161,27 @@ function Set-PowerPathList {
         [switch]$Group
     )
     try {
-        # Export reindexed mappings to CSV
         $reindexedMappings | Select-Object Index, Path, CustomName |
             Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
-        
-            # --- Prepare a list suitable for the global cache ---
         $mappingsForGlobalCache = [System.Collections.Generic.List[object]]::new()
-
-        # Update variables for all mappings AND build the cache list
         foreach ($mapping in $reindexedMappings) {
             $varInfo = Get-PowerPathVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
-            # Create the object needed for Set-PowerPathGlobalVariable
             $mappingObj = [PSCustomObject]@{
                 Path         = $mapping.Path
                 VariableInfo = $varInfo
             }
             Set-PowerPathGlobalVariable -Mapping $mappingObj
-
-            # Create the object needed for the global cache (including VariableInfo)
             $cacheObj = [PSCustomObject]@{
                 Index        = $mapping.Index
                 Path         = $mapping.Path
                 CustomName   = $mapping.CustomName
-                VariableInfo = $varInfo # Include VariableInfo here
+                VariableInfo = $varInfo 
             }
             $mappingsForGlobalCache.Add($cacheObj)
         }
-
-        # Update $global:powerpathMappings for default storage
         if (-not $Group) {
-            # Assign the list that HAS VariableInfo
             $global:powerpathMappings = $mappingsForGlobalCache
-            Write-Debug "Updated global:powerpathMappings cache for default list." # Added Debug message
+            Write-Debug "Updated global:powerpathMappings cache for default list." 
         }
     } catch {
         Write-Error "Failed to export/update: $($_.Exception.Message)"
@@ -222,11 +190,9 @@ function Set-PowerPathList {
 function Update-MasterList {
     param(
         [Parameter(Mandatory=$true)]
-        [string]$StorageDirectory # Use a parameter to receive the directory path
+        [string]$StorageDirectory 
     )
-
-    $masterFile = Join-Path -Path $StorageDirectory -ChildPath "pp_masterlist.csv" # The failing line
-
+    $masterFile = Join-Path -Path $StorageDirectory -ChildPath "pp_masterlist.csv" 
     $groupData = Get-ChildItem -Path $StorageDirectory -Filter "pp_list*.csv" | 
         Where-Object { 
             $_.Name -ne 'pp_masterlist.csv' -and 
@@ -238,20 +204,16 @@ function Update-MasterList {
             } else {
                 $groupName = $_.BaseName.Substring("pp_list_".Length)
             }
-
             $mappings = Get-PowerPathMappings -FilePath $_.FullName
             [PSCustomObject]@{
                 GroupName = $groupName
                 PathCount = $mappings.Count
             }
         }
-
     $sortedGroups = $groupData | Sort-Object {
         if ($_.GroupName -eq 'default') { "0" } else { $_.GroupName }
     }
-
     $sortedGroups | Export-Csv -Path $masterFile -NoTypeInformation -Force
-    
     $sortedGroups | Format-Table -AutoSize -Property @(
         @{Label="Group"; Expression={$_.GroupName}}
         @{Label="Paths"; Expression={$_.PathCount}}
@@ -263,13 +225,10 @@ function Get-FolderSize {
         [Parameter(Mandatory=$false)]
         [string]$Path = (Get-Location).Path
     )
-
     try {
         $fso = New-Object -ComObject Scripting.FileSystemObject
         $folder = $fso.GetFolder($Path)
         $sizeBytes = $folder.Size
-
-        # Determine human-readable format
         if ($sizeBytes -lt 1KB) {
             $sizeKB = $sizeBytes / 1KB
             $sizeStr = "{0:N2} KB" -f $sizeKB
@@ -286,12 +245,10 @@ function Get-FolderSize {
             $sizeGB = [math]::Round($sizeBytes / 1GB)
             $sizeStr = "{0} GB" -f $sizeGB
         }
-
         return $sizeStr
     }
     catch {
         Write-Warning "Failed to get size for folder '$Path'. Error: $($_.Exception.Message)"
-        # Optionally return a specific error string instead of $null
         return "Error"
     }
 }
@@ -305,147 +262,142 @@ function Format-FileSize {
     elseif ($Size -ge 1KB) { "{0:N0} KB" -f ($Size / 1KB) }
     else { "{0:N0} B" -f $Size }
 }
+function Format-PowerPathCommandRow {
+    [CmdletBinding()] # Keep binding for potential future use (e.g., Write-Debug)
+    param(
+        [Parameter(Mandatory=$true)][int]$Index,
+        [Parameter(Mandatory=$true)][string]$Name,
+        [Parameter(Mandatory=$true)][string]$CommandScript,
+        [Parameter(Mandatory=$false)][string]$ConditionValue = $null,
+        [Parameter(Mandatory=$true)][int]$RowNumber # Keep for potential manual odd/even logic later
+        # ColorMode and ColorConfig parameters are removed
+    )
+    # $b[${c1}m${indexContent}$e
+    $b = "$([char]0x1b)" 
+    $e = "$([char]0x1b)[0m" 
+    $IndexName = "1;37m" 
+    $Cmdvar = "7;30;46m"
+    $runif = "7;30;42m"
+
+    # --- Construct the output lines (No Color Logic) ---
+    $outputLines = [System.Collections.Generic.List[string]]::new()
+
+    # Line 1: Index and Name
+    $line1Content = "$b[${IndexName}[{0,1}] {1} $e" -f $Index, $Name
+    $outputLines.Add($line1Content)
+
+    # Line 2: CommandScript (Indented)
+    $line2Content = " $b[$Cmdvar {0,30} $e" -f $CommandScript
+    $outputLines.Add($line2Content)
+
+    # Line 3: Condition (Indented, optional)
+    $hasCondition = (-not [string]::IsNullOrWhiteSpace($ConditionValue))
+    if ($hasCondition) {
+        $line3Content = " $b[$runif Condition:{0}$e" -f $ConditionValue
+        $outputLines.Add($line3Content)
+    }
+
+    # --- Join lines (NO trailing newline for tight spacing) ---
+    return $outputLines -join [System.Environment]::NewLine
+}
 function Format-PowerPathListRow {
     param(
         [Parameter(Mandatory=$true)]
         [int]$Index,
-
         [Parameter(Mandatory=$true)]
         [string]$Name,
-
         [Parameter(Mandatory=$true)]
         [string]$Size,
-
         [Parameter(Mandatory=$true)]
         [string]$Path,
-
         [Parameter(Mandatory=$true)]
         [int]$RowNumber,
-
         [Parameter(Mandatory=$true)]
-        [int]$ColorMode, # 1=None, 2=Simple, 3=Advanced
-
+        [int]$ColorMode, 
         [Parameter(Mandatory=$false)]
         [psobject]$ColorConfig
     )
-
-    $b = "$([char]0x1b)" # ANSI Escape Sequence Begin
-    $e = "$([char]0x1b)[0m" # ANSI Escape Sequence End (Reset)
-
-    # Determine if columns should be displayed based on config
+    $b = "$([char]0x1b)" 
+    $e = "$([char]0x1b)[0m" 
     $showSizeColumn = $null -eq $ColorConfig -or $ColorConfig.DisplaySize
     $showPathColumn = $null -eq $ColorConfig -or $ColorConfig.DisplayPath
-
-    # Define column widths
     $indexWidth = 2
     $nameWidth = 13
     $sizeWidth = 7
     $pathWidth = 10
-
     switch ($ColorMode) {
-        1 { # No Color Mode
+        1 { 
              $parts = @(
             "{0,$indexWidth} " -f $Index
             "{0,-$nameWidth}" -f $Name
         )
         if ($showSizeColumn) { $parts += "{0,-$sizeWidth} " -f $Size }
-        if ($showPathColumn) { $parts += "{0}" -f $Path } # Path takes rest of line
-        return $parts -join "  " # Join with two spaces
+        if ($showPathColumn) { $parts += "{0}" -f $Path } 
+        return $parts -join "  " 
         }
-        default { # Fallback for unexpected ColorMode values
+        default { 
             if ($showSizeColumn) { $parts += "{0,-$sizeWidth}" -f $Size }
-            if ($showPathColumn) { $parts += "{0}" -f $Path } # Path takes rest of line
-            return $parts -join "  " # Join with two spaces
+            if ($showPathColumn) { $parts += "{0}" -f $Path } 
+            return $parts -join "  " 
         }
-        2 { # Simple Mode
-            Write-Debug "DEBUG: Format-PowerPathListRow entered Mode 2." # Add This
+        2 { 
+            Write-Debug "DEBUG: Format-PowerPathListRow entered Mode 2." 
             if (-not $ColorConfig -or -not $ColorConfig.SimpleColors) { Write-Warning "SimpleColors configuration missing."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path }
             $rowType = if ($RowNumber % 2 -eq 0) { 'EvenRow' } else { 'OddRow' }
             $colorCode = $ColorConfig.SimpleColors.$rowType
-            Write-Debug "DEBUG: Format-PowerPathListRow Mode 2: RowType='$rowType', ColorCode='$colorCode'" # Add This
-
-            if (-not $colorCode) { Write-Warning "Color code for '$rowType' missing in SimpleColors."; $colorCode = '' } # Fallback
-
+            Write-Debug "DEBUG: Format-PowerPathListRow Mode 2: RowType='$rowType', ColorCode='$colorCode'" 
+            if (-not $colorCode) { Write-Warning "Color code for '$rowType' missing in SimpleColors."; $colorCode = '' } 
             $indexPart = "{0,$indexWidth}" -f $Index
             $namePart = "{0,-$nameWidth}  " -f $Name
             $parts = @($indexPart, $namePart)
-
-            # Conditional parts
             if ($showSizeColumn) { $parts += "{0,-$sizeWidth}" -f $Size }
-            # Path width applied for consistency when shown
             if ($showPathColumn) { $parts += "{0,-$pathWidth}" -f $Path }
-
-            # Join the selected parts with the separator
             $content = $parts -join " | "
-
-            # Apply color to the whole joined string
             return "$b[${colorCode}m$content$e"
         }
-        3 { # Advanced Mode
+        3 { 
             if (-not $ColorConfig -or -not $ColorConfig.AdvancedColors) { Write-Warning "AdvancedColors configuration missing."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path }
             $rowType = if ($RowNumber % 2 -eq 0) { 'EvenRow' } else { 'OddRow' }
             $colors = $ColorConfig.AdvancedColors.$rowType
-            if (-not $colors) { Write-Warning "Color object for '$rowType' missing in AdvancedColors."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path } # Fallback
-
-            # Get individual colors, providing fallbacks if keys are missing
-            $c1 = $colors.PSObject.Properties['Index'].Value # Index Color
-            $c2 = $colors.PSObject.Properties['Name'].Value  # Name Color
-            $c3 = $colors.PSObject.Properties['Size'].Value  # Size Color
-            $c4 = $colors.PSObject.Properties['Path'].Value  # Path Color
-
-            # Build the colored string segment by segment
+            if (-not $colors) { Write-Warning "Color object for '$rowType' missing in AdvancedColors."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path } 
+            $c1 = $colors.PSObject.Properties['Index'].Value 
+            $c2 = $colors.PSObject.Properties['Name'].Value  
+            $c3 = $colors.PSObject.Properties['Size'].Value  
+            $c4 = $colors.PSObject.Properties['Path'].Value  
             $indexProperty = $colors.PSObject.Properties['Index']
             $c1 = if ($null -ne $indexProperty) { $indexProperty.Value } else { $null }
-
             $nameProperty = $colors.PSObject.Properties['Name']
             $c2 = if ($null -ne $nameProperty) { $nameProperty.Value } else { $null }
-
-            $c3 = $null # Initialize to null
+            $c3 = $null 
             if ($showSizeColumn) {
                 $sizeProperty = $colors.PSObject.Properties['Size']
                 if ($null -ne $sizeProperty) {
                     $c3 = $sizeProperty.Value
                 }
-                # If $sizeProperty is null, $c3 remains $null from initialization
             }            
-            $c4 = $null # Initialize to null
+            $c4 = $null 
             if ($showPathColumn) {
                 $pathProperty = $colors.PSObject.Properties['Path']
                 if ($null -ne $pathProperty) {
                     $c4 = $pathProperty.Value
                 }
-                # If $pathProperty is null, $c4 remains $null from initialization
             }
             $parts = @()
-
-            # Index part
             $indexContent = "{0,$indexWidth} " -f $Index
             $parts += if ($c1) { "$b[${c1}m${indexContent}$e" } else { $indexContent }
-
-            # Name part
             $nameContent = " {0,-$nameWidth}  " -f $Name
             $parts += if ($c2) { "$b[${c2}m${nameContent}$e" } else { $nameContent }
-
-            # Size part
             if ($showSizeColumn) {
                 $sizeContent = "  {0,-$sizeWidth}" -f $Size
                 $parts += if ($c3) { "$b[${c3}m${sizeContent}$e" } else { $sizeContent }
             }
-
-            # Path part
             if ($showPathColumn) {
                 $pathContent = " {0,-$pathWidth}" -f $Path
-
                 $userHome = [Environment]::GetFolderPath('UserProfile')
                 $maskedPath = $pathContent -replace [regex]::Escape($userHome), "~"
-
-                # $parts += if ($c4) { "$b[${c4}m${pathContent}  $e" } else { $pathContent }
                 $parts += if ($c4) { "$b[${c4}m${maskedPath}  $e" } else { $maskedPath }
-
-                
             }
-
-            return $parts -join "" # Concatenate colored parts directly
+            return $parts -join "" 
             }
     }
 }
@@ -453,7 +405,6 @@ function Update-PowerPathLoaderScript {
     param(
         [Parameter(Mandatory=$true)]
         [string]$StorageDirParam,
-
         [Parameter(Mandatory=$true)]
         [string]$LoaderScriptPathParam
     )
@@ -461,7 +412,6 @@ function Update-PowerPathLoaderScript {
 # POWERPATH Loader Script - Automatically generated/updated by powerpath.ps1
 . (Join-Path -Path $PSScriptRoot -ChildPath 'pp_globals.ps1')
 $ErrorActionPreference = 'SilentlyContinue'
-
 # Process all CSV files including groups
 $csvFiles = Get-ChildItem -Path $Global:PowerPath_StorageDir -Filter "pp_list*.csv" | Sort-Object Name
 foreach ($csvFile in $csvFiles) {
@@ -489,7 +439,6 @@ foreach ($csvFile in $csvFiles) {
 }
 function Set-PowerPathGlobalCommandVariableFromLoader {
     param([string]$VarName, [string]$CommandContent, [string]$SourceFile = 'Unknown Command File') # Added SourceFile for context
-
     if (-not (Test-IsValidVariableNameLoader -Name $VarName)) {
          Write-Warning "Skipping command: Invalid variable name '$VarName' found in '$SourceFile'."
          return
@@ -498,12 +447,10 @@ function Set-PowerPathGlobalCommandVariableFromLoader {
          Write-Warning "Skipping command '$VarName': Command content is empty in '$SourceFile'."
          return
     }
-
     # --- Conflict Check (Similar to path version, but checking variable type) ---
     $existingVar = Get-Variable -Name $VarName -Scope Global -ErrorAction SilentlyContinue
     $envVarExists = [Environment]::GetEnvironmentVariable($VarName) -ne $null
     $conflict = $false
-
     if ($existingVar) {
         # Check if it's already the exact scriptblock we intend to set or if it's not a scriptblock
         if ($existingVar.Value -isnot [ScriptBlock] -or $existingVar.Value.ToString() -ne $CommandContent) {
@@ -520,18 +467,16 @@ function Set-PowerPathGlobalCommandVariableFromLoader {
         # We still load the PS variable but warn about potential ENV var conflict
         Write-Warning "POWERPATH Command variable '$VarName' conflicts with environment variable '$VarName'. This may cause unexpected behavior."
     }
-
     if ($conflict) { return } # Do not proceed if PS variable conflict exists
     # --- End Conflict Check ---
-
     # Create new scriptblock variable
     try {
         # Create the script block from the stored string content
         $scriptBlock = [ScriptBlock]::Create($CommandContent)
         # Set the global variable
-        Set-Variable -Scope Global -Name $VarName -Value $scriptBlock -Force -Option AllScope -ErrorAction Stop
+        Set-Variable -Scope Global -Name $VarName -Value $scriptBlock -Force -Option AllScope -Description 'PowerPathCommandVar' -ErrorAction Stop
         # Use Write-Verbose for successful load messages
-        Write-Verbose "Loaded command variable '$VarName' from '$SourceFile'"
+        Write-Verbose "Loaded command variable '$VarName' from '$SourceFile' with description." # Optional: Update verbose message
     } catch {
          Write-Warning "Failed to set POWERPATH command variable '$VarName' from '$SourceFile'. Error: $($_.Exception.Message)"
     }
@@ -540,7 +485,6 @@ function Test-IsValidVariableNameLoader {
     param([string]$Name) 
     return (![string]::IsNullOrEmpty($Name)) -and ($Name -match '^[a-zA-Z_][a-zA-Z0-9_]*$')
 }
-
 function Get-PowerPathVariableInfoLoader {
     param([string]$Path, [int]$PathIndex, [string]$CustomName)
     if (-not [string]::IsNullOrWhiteSpace($CustomName) -and (Test-IsValidVariableNameLoader -Name $CustomName)) { 
@@ -556,7 +500,6 @@ function Get-PowerPathVariableInfoLoader {
         return "$PathIndex" 
     }
 }
-
 function Set-PowerPathGlobalVariableFromLoader {
     param([string]$Path, [string]$VarName)
     if (-not [string]::IsNullOrWhiteSpace($VarName)) {
@@ -572,11 +515,9 @@ function Set-PowerPathGlobalVariableFromLoader {
                 $psConflict = $true
             }
         }
-        
         if ($envVarExists) {
             $envConflict = $true
         }
-
         # Show warnings if conflicts found
         if ($psConflict -or $envConflict) {
             if ($psConflict) {
@@ -594,11 +535,9 @@ function Set-PowerPathGlobalVariableFromLoader {
         #  Write-Warning "Failed to set POWERPATH variable '$VarName'"
     }
 }
-
 # --- Load Commands ---
 Write-Verbose "Loading PowerPath Commands from '$Global:PowerPath_CommandDataDir'..." # Added directory path to message
 $commandCsvFiles = Get-ChildItem -Path $Global:PowerPath_CommandDataDir -Filter "pp_commands*.csv" -File -ErrorAction SilentlyContinue | Sort-Object Name # Added -File parameter
-
 if ($null -eq $commandCsvFiles -or $commandCsvFiles.Count -eq 0) { # Check Count explicitly
     Write-Verbose "No PowerPath command files found matching 'pp_commands*.csv' in '$Global:PowerPath_CommandDataDir'."
 } else {
@@ -619,13 +558,10 @@ if ($null -eq $commandCsvFiles -or $commandCsvFiles.Count -eq 0) { # Check Count
                         $commandRow.PSObject.Properties['CommandScript'] -and `
                         -not [string]::IsNullOrWhiteSpace($commandRow.CustomName) -and `
                         -not [string]::IsNullOrWhiteSpace($commandRow.CommandScript)) { # Check columns have content
-
                         $cmdName = $commandRow.CustomName
                         $cmdContent = $commandRow.CommandScript
-
                         # Call the new function to set the command variable
                         Set-PowerPathGlobalCommandVariableFromLoader -VarName $cmdName -CommandContent $cmdContent -SourceFile $commandCsvFile.Name
-
                     } else {
                         # --- FIX START ---
                         # Corrected variable interpolation and removed HTML tags
@@ -676,7 +612,7 @@ foreach ($csvFile in $csvFiles) {
 $ErrorActionPreference = 'Continue'
 '@
 try {
-    if (-not (Test-Path $StorageDirParam -PathType Container)) { # Check if it's a directory
+    if (-not (Test-Path $StorageDirParam -PathType Container)) { 
          Write-Warning "Loader Update: Storage directory '$StorageDirParam' not found. Attempting to create."
          New-Item -Path $StorageDirParam -ItemType Directory -Force -ErrorAction Stop | Out-Null
     }
@@ -686,5 +622,124 @@ try {
      Write-Warning "Failed to update PowerPath loader script at '$LoaderScriptPathParam'. Error: $($_.Exception.Message)"
 }
 }
-
-Export-ModuleMember -Function Invoke-CommandTracked, Get-PowerPathMappings, Get-PowerPathVariableInfo, Set-PowerPathGlobalVariable, Test-IsValidVariableName, Set-PowerPathList, Update-MasterList, Get-FolderSize, Format-FileSize, Format-PowerPathListRow, Update-PowerPathLoaderScript
+function Resolve-AmbiguousRunInput {
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$InputName
+    )
+    Write-Warning "Ambiguous Input: '$InputName' matches BOTH a command list file ('pp_commands_$InputName.csv') and a defined command variable (`$$InputName`)"
+    while ($true) {
+        $choice = Read-Host "Which do you want to run? (Enter 'L' for List file, 'C' for Command variable, or 'S' to Skip)"
+        switch ($choice.Trim().ToUpper()) {
+            'L' { return 'list' }
+            'C' { return 'command' }
+            'S' { return 'skip' }
+            default { Write-Host "Invalid choice '$choice'. Please enter L, C, or S." -ForegroundColor Red }
+        }
+    }
+}
+function Format-SingleCommandOutputLine {
+    param(
+        [Parameter(Mandatory=$true)]
+        [PSCustomObject]$Result
+    )
+    $statusIndicator = switch ($Result.Status) {
+        'Success'          { "🟢" }
+        'Failure'          { "🔴" }
+        'Skipped'          { "⚪" } 
+        'SkippedCondition' { "⚪" } 
+        default            { "❓" }
+    }
+    $durationString = if ($Result.Status -match 'Success|Failure') {
+                       if ($null -ne $Result.Duration) { " ($($Result.Duration.TotalSeconds.ToString('N3'))s)" } else { "" }
+                   } else { "" }
+    $outputLineBase = "$statusIndicator$durationString > $($Result.CommandString)"
+    $hasCondition = $false
+    $conditionOutputInfo = $null 
+    if ($Result.PSObject.Properties.Name -contains 'ConditionString' -and -not [string]::IsNullOrWhiteSpace($Result.ConditionString)) {
+         $hasCondition = $true
+         $condStr = $Result.ConditionString
+         $condResult = if ($Result.PSObject.Properties.Name -contains 'ConditionResult') { $Result.ConditionResult } else { $null }
+         $condEvalError = if ($Result.PSObject.Properties.Name -contains 'ConditionEvalError') { $Result.ConditionEvalError } else { $null }
+         $conditionStatusText = ""
+         $conditionColor = "Gray"
+         $reason = $null
+         if ($null -ne $condEvalError) {
+             $conditionStatusText = "C=ERR"
+             $conditionColor = "Yellow"
+             $reason = $condEvalError -replace '^PARALLEL-WARN:\s*' -replace 'Condition evaluation FAILED.*?Error:\s*'
+         } elseif ($null -ne $condResult) {
+             $conditionStatusText = if ($condResult) { "C=T" } else { "C=F" }
+             $conditionColor = if ($condResult) { "Green" } else { "Red" }
+         } else {
+             $conditionStatusText = "C=?" 
+         }
+         $conditionOutputInfo = @{
+             StatusText = $conditionStatusText
+             Color      = $conditionColor
+             Script     = $condStr
+             Reason     = $reason
+         }
+    }
+    Write-Host $outputLineBase -NoNewline
+    if ($hasCondition) {
+        Write-Host " | " -NoNewline
+        Write-Host $conditionOutputInfo.StatusText -ForegroundColor $conditionOutputInfo.Color -NoNewline
+        Write-Host " [ $($conditionOutputInfo.Script) ]" -NoNewline 
+        if ($null -ne $conditionOutputInfo.Reason) {
+            Write-Host " (Error: $($conditionOutputInfo.Reason))" -ForegroundColor Yellow -NoNewline
+        }
+    } elseif ($Result.Status -eq 'Failure' -and $null -ne $Result.ErrorRecord) {
+        $errorMsg = try { ($Result.ErrorRecord.Exception.Message).Trim() } catch { $Result.ErrorRecord.ToString() }
+        $isCommandNotFound = $false
+        if ($Result.ErrorRecord.Exception -is [System.Management.Automation.CommandNotFoundException] -or
+            ($null -ne $Result.ErrorRecord.Exception.InnerException -and $Result.ErrorRecord.Exception.InnerException -is [System.Management.Automation.CommandNotFoundException])) {
+             $isCommandNotFound = $true
+        }
+        Write-Host " - Error: $errorMsg" -NoNewline -ForegroundColor Red
+    } elseif ($Result.Status -eq 'Skipped') {
+        Write-Host " - Skipped (BreakOnError)" -NoNewline -ForegroundColor Gray
+    }
+    Write-Host ""
+}
+function Test-CommandConditionFromDefaultCsv {
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$CommandName, 
+        [Parameter(Mandatory=$true)]
+        [string]$DefaultCsvPath, 
+        [ref]$ConditionErrorMsg
+    )
+    $conditionString = $null
+    if (Test-Path -LiteralPath $DefaultCsvPath -PathType Leaf) {
+        try {
+            $defaultCommands = Import-Csv -LiteralPath $DefaultCsvPath -ErrorAction SilentlyContinue 
+            if ($null -ne $defaultCommands) {
+                $csvEntry = $defaultCommands | Where-Object { $_.CustomName -ceq $CommandName } 
+                if ($null -ne $csvEntry -and $csvEntry.PSObject.Properties.Name -contains 'Condition') {
+                    $conditionString = $csvEntry.Condition
+                }
+            }
+        } catch {
+            Write-Warning "Error reading or parsing default command CSV '$DefaultCsvPath' while checking condition for '$CommandName': $($_.Exception.Message)"
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($conditionString)) {
+        Write-Verbose "Evaluating Condition from default CSV for '$CommandName': $conditionString"
+        try {
+            $condBlock = [ScriptBlock]::Create($conditionString)
+            $conditionResult = $condBlock.InvokeReturnAsIs()
+            $run = [bool]$conditionResult
+            Write-Verbose "Condition from default CSV result for '$CommandName': $run"
+            return $run 
+        } catch {
+            $errorMessage = "Condition evaluation FAILED (from default CSV) for '$CommandName'. Condition: '$conditionString'. Error: $($_.Exception.Message)."
+            Write-Warning $errorMessage
+            $ConditionErrorMsg.Value = $errorMessage 
+            return $false 
+        }
+    } else {
+        return $true 
+    }
+}
+Export-ModuleMember -Function Invoke-CommandTracked, Get-PowerPathMappings, Get-PowerPathVariableInfo, Set-PowerPathGlobalVariable, Test-IsValidVariableName, Set-PowerPathList, Update-MasterList, Get-FolderSize, Format-FileSize, Format-PowerPathListRow, Update-PowerPathLoaderScript, Resolve-AmbiguousRunInput, Format-SingleCommandOutputLine, Test-CommandConditionFromDefaultCsv, Format-PowerPathCommandRow
