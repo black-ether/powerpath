@@ -676,25 +676,64 @@ function Format-SingleCommandOutputLine {
          }
     }
     Write-Host $outputLineBase -NoNewline
+    # --- Append Condition/Error/Skip details (still with -NoNewline) ---
+    $summaryLineHadContinuation = $false # Track if we added anything after the base line
     if ($hasCondition) {
         Write-Host " | " -NoNewline
         Write-Host $conditionOutputInfo.StatusText -ForegroundColor $conditionOutputInfo.Color -NoNewline
-        Write-Host " [ $($conditionOutputInfo.Script) ]" -NoNewline 
+        Write-Host " [ $($conditionOutputInfo.Script) ]" -NoNewline
         if ($null -ne $conditionOutputInfo.Reason) {
             Write-Host " (Error: $($conditionOutputInfo.Reason))" -ForegroundColor Yellow -NoNewline
         }
+        $summaryLineHadContinuation = $true
     } elseif ($Result.Status -eq 'Failure' -and $null -ne $Result.ErrorRecord) {
         $errorMsg = try { ($Result.ErrorRecord.Exception.Message).Trim() } catch { $Result.ErrorRecord.ToString() }
-        $isCommandNotFound = $false
-        if ($Result.ErrorRecord.Exception -is [System.Management.Automation.CommandNotFoundException] -or
-            ($null -ne $Result.ErrorRecord.Exception.InnerException -and $Result.ErrorRecord.Exception.InnerException -is [System.Management.Automation.CommandNotFoundException])) {
-             $isCommandNotFound = $true
-        }
+        # Simplified error message appending
         Write-Host " - Error: $errorMsg" -NoNewline -ForegroundColor Red
-    } elseif ($Result.Status -eq 'Skipped') {
+         $summaryLineHadContinuation = $true
+    } elseif ($Result.Status -eq 'Skipped') { # This implies Skipped due to BreakOnError, as SkippedCondition is handled by $hasCondition
         Write-Host " - Skipped (BreakOnError)" -NoNewline -ForegroundColor Gray
+        $summaryLineHadContinuation = $true
     }
-    Write-Host ""
+    # --- End appending details ---
+
+    # --- NEW: Check for command output ---
+    $hasOutputToPrint = $false
+    if ($null -ne $Result.Output) {
+        # Check if it's an array with items or a single item that converts to a non-empty string
+        if (($Result.Output -is [array] -and $Result.Output.Count -gt 0) -or `
+            (-not ($Result.Output -is [array]) -and -not [string]::IsNullOrWhiteSpace($Result.Output.ToString())) ) {
+            $hasOutputToPrint = $true
+        }
+    }
+    # --- End checking output ---
+
+    # --- NEW: Check for and prepare command output ---
+    $outputToPrint = $null
+    if ($null -ne $Result.Output) {
+        $outputString = ($Result.Output | Out-String -Stream).Trim()
+        if (-not [string]::IsNullOrEmpty($outputString)) {
+             $outputToPrint = $outputString
+        }
+    }
+    # --- End preparing output ---
+
+    # First, ensure the summary line is terminated with a newline if it had continuations or if we have output to print.
+    if ($summaryLineHadContinuation -or $hasOutputToPrint) {
+        Write-Host "" # Finish the summary line.
+    }
+
+    # Now, print the captured output if we determined it exists
+    if ($hasOutputToPrint) {
+        # Indentation logic similar to the list run fix
+        if ($Result.Output -is [array]) {
+             $Result.Output | ForEach-Object { Write-Host "    $_" } # Indent array lines
+        } else {
+             Write-Host "`n    $($Result.Output)" # Indent single line/object
+        }
+
+    }
+
 }
 function Test-CommandConditionFromDefaultCsv {
     param(

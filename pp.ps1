@@ -107,7 +107,7 @@ param(
      [int]$RunTimeIteration,
 
      [Parameter(Mandatory = $true, ParameterSetName = 'Set')]
-     [AllowEmptyString()] # Allow setting condition to empty/null to remove it
+     [AllowEmptyString()]
      [Alias('when')]
      [string]$Condition,
 
@@ -2095,8 +2095,12 @@ switch ($Command.ToLower()) {
                                     if ($showLiveOutput) {
                                         if (-not [string]::IsNullOrWhiteSpace($cmdResult.Output)) {
                                             # Write the captured output directly
-                                            Write-Host $cmdResult.Output
-                                            Write-Host ""
+                                            if ($cmdResult.Output -is [array]) {
+                                                $cmdResult.Output | ForEach-Object { Write-Host "    $_" } # Indent array lines
+                                           } else {
+                                                Write-Host "    $($cmdResult.Output)" # Indent single line/object
+                                           }
+                                           Write-Host "" # Keep the blank line after output
                                         }
                                         # If it failed but output was empty, show the ErrorRecord
                                         if ($cmdResult.Status -eq 'Failure' -and [string]::IsNullOrWhiteSpace($cmdResult.Output) -and $null -ne $cmdResult.ErrorRecord) {
@@ -2128,15 +2132,15 @@ switch ($Command.ToLower()) {
                                     } else {
                                         $currentListResults.Add($finalResultObject)
                                         # Print live output only if storing for list report
-                                        if ($showLiveOutput) {
-                                            if (-not [string]::IsNullOrWhiteSpace($cmdResult.Output)) {
-                                                Write-Host $cmdResult.Output
-                                                Write-Host ""
-                                            }
-                                            if ($cmdResult.Status -eq 'Failure' -and [string]::IsNullOrWhiteSpace($cmdResult.Output) -and $null -ne $cmdResult.ErrorRecord) {
-                                                Write-Warning ($cmdResult.ErrorRecord | Out-String).Trim()
-                                            }
-                                        }
+                                        # if ($showLiveOutput) {
+                                        #     # if (-not [string]::IsNullOrWhiteSpace($cmdResult.Output)) {
+                                        #     #     Write-Host $cmdResult.Output
+                                        #     #     Write-Host ""
+                                        #     # }
+                                        #     if ($cmdResult.Status -eq 'Failure' -and [string]::IsNullOrWhiteSpace($cmdResult.Output) -and $null -ne $cmdResult.ErrorRecord) {
+                                        #         Write-Warning ($cmdResult.ErrorRecord | Out-String).Trim()
+                                        #     }
+                                        # }
                                     }
                                     # --- End execution result handling ---
                                     $cmdResult = $null # Clear var
@@ -2356,7 +2360,7 @@ switch ($Command.ToLower()) {
                     # Use FINAL counts and total results count
                     $totalExecutedOrSkipped = $currentListResults.Count # Total items processed across iterations
                     # You might want $listTotalPotentialCommands * $iterationCount for the 'defined' part if relevant
-                    Write-Host "Processing complete for command list [$($action.Input)] in $($stopwatchAction.Elapsed.TotalSeconds.ToString('F3'))s ! ($finalSuccessCount Succeeded, $finalFailCount Failed$skippedSummary / $totalExecutedOrSkipped processed)" -ForegroundColor White # Or Cyan
+                    Write-Host "Processing complete for command list [$($action.Input)] in $($stopwatchAction.Elapsed.TotalSeconds.ToString('F3'))s ! `n($finalSuccessCount Succeeded, $finalFailCount Failed$skippedSummary / $totalExecutedOrSkipped processed)`n" -ForegroundColor White # Or Cyan
                 # --- End Consolidated Footer ---
 
                     # Store results for the final report
@@ -2383,7 +2387,7 @@ switch ($Command.ToLower()) {
 
         # --- Final Report Generation ---
     if (-not $isSingleCommandRun) {
-        Write-Host "`n--- Command Status Report ---" -ForegroundColor Cyan
+        # Write-Host "`n--- Command Status Report ---" -ForegroundColor Cyan
         if ($allResultsByList.Count -gt 0) {
             foreach ($reportListName in $allResultsByList.Keys | Sort-Object) {
                  $listResults = $allResultsByList[$reportListName]
@@ -2391,9 +2395,9 @@ switch ($Command.ToLower()) {
                  $groupedResults = $listResults | Group-Object -Property RuntimeIndex | Sort-Object -Property @{Expression={$_.Name -as [int]}}
                  foreach ($iterGroup in $groupedResults) {
                      $currentIter = $iterGroup.Name
-                     $headerSuffix = if ($iterationCount -gt 1) { " [Iteration $currentIter/$iterationCount]" } else { "" }
-                     $header = "List/Command: [$reportListName]$headerSuffix"
-                     Write-Host $header -ForegroundColor Blue
+                    #  $headerSuffix = if ($iterationCount -gt 1) { " [Iteration $currentIter/$iterationCount]" } else { "" }
+                    #  $header = "List/Command: [$reportListName]$headerSuffix"
+                    #  Write-Host $header -ForegroundColor Blue
                      $resultsForThisIteration = $iterGroup.Group | Sort-Object OriginalIndex
                      if ($resultsForThisIteration.Count -eq 0) { Write-Host " (No results recorded for this list/iteration)"; continue }
                      foreach ($result in $resultsForThisIteration) {
@@ -2492,15 +2496,13 @@ switch ($Command.ToLower()) {
                  } # End foreach iterGroup
              } # End foreach reportListName
         } else { Write-Host " (No command lists/variables were processed or generated reportable results)" }
-        Write-Host "-----------------------------" -ForegroundColor Cyan
+        # Write-Host "-----------------------------" -ForegroundColor Cyan
     }
         #endregion
     }
     'set' { 
         #region SET COMMAND
         Write-Debug "DEBUG: Set command detected. Set: $($PSCmdlet.ParameterSetName)"
-        # Check if it's our specific set command for conditions
-        # (In the future, you might add more 'set' operations here)
         if ($PSCmdlet.ParameterSetName -eq 'Set') {
             # --- Logic for setting/updating condition ---
             $groupNameForMsg = $null # For messages
