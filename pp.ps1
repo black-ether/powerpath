@@ -16,8 +16,6 @@
   See the License for the specific language governing permissions and
   limitations under the License.
 #>
-
-
 [CmdletBinding(DefaultParameterSetName = 'Default')]
 param(
     # --- Command Parameter ---
@@ -49,7 +47,7 @@ param(
     [string]$Name,
 
     # --- Group Parameter ---
-    [Parameter(Mandatory = $true, ParameterSetName = 'AddCommand')] # Mandatory FOR AddCommand set
+    [Parameter(Mandatory = $true, ParameterSetName = 'AddCommand')]
     [Alias('c')]
     [scriptblock]$CommandScript,
 
@@ -244,6 +242,7 @@ if (($Command -in 'add', 'remove', 'rename') -and (-not ($env:PP_IS_NESTED_RUN -
 }
 #endregion D.Global State Initialization and Directory Setup
 
+
 switch ($Command.ToLower()) {
     'add' {
         #region ADD COMMAND
@@ -254,10 +253,8 @@ switch ($Command.ToLower()) {
         $isReinterpretingPathAsName = $false
 
         if ($PSCmdlet.ParameterSetName -eq 'AddCommand') {
-
             $commandVarName = $Name # Already bound via -Name flag
             $commandScriptBlock = $CommandScript # Already bound via -c flag
-
             # 1. Create In-Session Variable (Existing)
         try {
             Write-Verbose "Attempting to create global variable '$commandVarName' from script block."
@@ -553,7 +550,7 @@ switch ($Command.ToLower()) {
             # --- Handle -cg parameter: Find the SPECIFIC group file ---
             $groupToList = $CommandGroupFilter.ToLower()
             $specificFile = Join-Path $Global:PowerPath_CommandDataDir "pp_commands_$($groupToList).csv"
-            Write-Host "Processing Group: $CommandGroupFilter" -ForegroundColor Green
+            # Write-Host "Processing Group: $CommandGroupFilter" -ForegroundColor Green
             # Try to get the specific file object
             try {
                  $fileInfo = Get-Item -Path $specificFile -ErrorAction Stop
@@ -570,33 +567,60 @@ switch ($Command.ToLower()) {
                  break # Exit list command
             }
         } else {
-            # --- Handle NO -cg parameter: Find ALL *.csv files ---
-            Write-Debug "Listing commands from all files in '$Global:PowerPath_CommandDataDir'."
-            $foundFiles = @(Get-ChildItem -Path $Global:PowerPath_CommandDataDir -Filter *.csv -File -ErrorAction SilentlyContinue)
-            if ($null -eq $foundFiles -or $foundFiles.Count -eq 0) {
-                # Handle case where NO *.csv files are found at all
-                 Write-Host "No command files (*.csv) found in '$Global:PowerPath_CommandDataDir'." -ForegroundColor Yellow
-                 $global:LastListedPaths = $null
-                 $global:PowerPathLastListedSourceFile = $null
-                 $global:LastListSource = $null
-                 break # Exit list command
-            }
-            if ($null -ne $foundFiles) { # Check if $foundFiles is not null
-                foreach ($item in $foundFiles) {
-                    if ($item -is [System.IO.FileInfo]) {
-                        # Only add items that are actually FileInfo objects
-                        $filesToProcess.Add($item)
+            if ($All) { # <<--- Check if the -a / -All flag is present
+                # --- Find ALL *.csv files (Original behavior restored by -a) ---
+                Write-Debug "Listing commands from ALL files in '$Global:PowerPath_CommandDataDir' due to -All flag."
+                $foundFiles = @(Get-ChildItem -Path $Global:PowerPath_CommandDataDir -Filter *.csv -File -ErrorAction SilentlyContinue)
+
+                if ($null -eq $foundFiles -or $foundFiles.Count -eq 0) {
+                    Write-Host "No command files (*.csv) found in '$Global:PowerPath_CommandDataDir'." -ForegroundColor Yellow
+                    $global:LastListedPaths = $null; $global:PowerPathLastListedSourceFile = $null; $global:LastListSource = $null
+                    break # Exit list command
+                }
+
+                # Add all found FileInfo objects to the list
+                foreach ($fileItem in $foundFiles) { # Use different loop variable name
+                    if ($fileItem -is [System.IO.FileInfo]) {
+                        $filesToProcess.Add($fileItem)
                     } else {
-                        # Optionally log if Get-ChildItem returned something unexpected
-                        Write-Warning "Get-ChildItem potentially returned a non-FileInfo object: $($item.GetType().FullName). Skipping item."
+                        Write-Warning "Get-ChildItem potentially returned a non-FileInfo object: $($fileItem.GetType().FullName). Skipping item."
                     }
                 }
+                Write-Debug "Found $($filesToProcess.Count) potential command files (All)."
+
+            } else {
+                # --- Find ONLY the default command file (New default behavior when -a is NOT used) ---
+                # This is the 'minimal change' code from the previous step
+                Write-Debug "Listing commands from default file: $Global:PowerPath_DefaultCommandFile"
+                $defaultFilePath = $Global:PowerPath_DefaultCommandFile # Assume variable is set
+
+                if (-not ([string]::IsNullOrWhiteSpace($defaultFilePath))) {
+                    $defaultFileInfo = Get-Item -Path $defaultFilePath -ErrorAction SilentlyContinue
+                    if ($null -eq $defaultFileInfo) {
+                        Write-Host "Default command file not found or inaccessible: '$defaultFilePath'" -ForegroundColor Yellow
+                        $global:LastListedPaths = $null; $global:PowerPathLastListedSourceFile = $null; $global:LastListSource = $null; break
+                    }
+                    if ($defaultFileInfo -is [System.IO.FileInfo]) {
+                        $filesToProcess.Add($defaultFileInfo)
+                        Write-Debug "Found 1 default command file to process."
+                    } else {
+                         Write-Host "The default command path '$($defaultFileInfo.FullName)' is not a file." -ForegroundColor Yellow
+                         $global:LastListedPaths = $null; $global:PowerPathLastListedSourceFile = $null; $global:LastListSource = $null; break
+                    }
+                } else {
+                     Write-Host "The global variable `$Global:PowerPath_DefaultCommandFile` is not defined or is empty. Cannot list default commands." -ForegroundColor Yellow
+                     $global:LastListedPaths = $null; $global:PowerPathLastListedSourceFile = $null; $global:LastListSource = $null; break
+                }
             }
-            Write-Debug "Found $($filesToProcess.Count) potential command files."
         }
+        if ($filesToProcess.Count -eq 0) {
+            # This can happen if -cg group file not found, or if default file not found/set, or if -a used but no CSVs exist.
+            Write-Debug "No command files were ultimately identified for processing. Exiting."
+            # Globals should already be cleared in the specific error paths above that lead here.
+            break # Exit list command cleanly
+       }
            
-            # --- main command processing logic ---
-        # 3. Process data for display AND global storage
+       
         $processedCommandData = [System.Collections.Generic.List[object]]::new()
         $currentIndex = 1
         $processedFilePaths = [System.Collections.Generic.List[string]]::new() # Keep track of successfully processed files
@@ -642,13 +666,29 @@ switch ($Command.ToLower()) {
                     -and (-not [string]::IsNullOrWhiteSpace($row.CustomName))) {
 
                     # Create the command object, add the sequential index and the SourceFile
-                    $processedCommandData.Add([PSCustomObject]@{
-                        Index      = $currentIndex           # Use the sequential 1-based index across all files
-                        CommandScript       = $row.CommandScript.Trim()        # Command content string (Trim potential whitespace)
-                        CustomName = $row.CustomName.Trim()   # Variable name (Trim potential whitespace)
-                        SourceFile = $currentFilePath       # <<-- ADDED SourceFile Property
-                    })
-                    $currentIndex++ # Increment index ONLY when a valid command is added
+                    $objectProperties = @{
+                        Index         = $currentIndex
+                        CommandScript = $row.CommandScript.Trim()
+                        CustomName    = $row.CustomName.Trim()
+                        SourceFile    = $currentFilePath
+                        # Condition will be added below if valid
+                    }
+                    # 2. Check for and validate the Condition column value
+                    if ($props -contains 'Condition') {
+                        $conditionValueFromCsv = $row.Condition
+                        if (-not [string]::IsNullOrWhiteSpace($conditionValueFromCsv)) {
+                            # Add the trimmed Condition value to the properties hashtable
+                            $objectProperties['Condition'] = $conditionValueFromCsv.Trim()
+                        }
+                    }
+                    # 3. Create the PSCustomObject from the properties hashtable ONCE
+                    $commandObject = [PSCustomObject]$objectProperties
+
+                    # 4. Add the fully formed object to the list ONCE
+                    $processedCommandData.Add($commandObject)
+
+                    # 5. Increment index ONLY after successfully adding an object
+                    $currentIndex++
                 } else {
                     # Report skipped rows due to missing/empty required data
                     $missing = @()
@@ -682,73 +722,37 @@ switch ($Command.ToLower()) {
 
         # 4. Format and Display Commands
             # --- Command Listing Logic ---
-            Write-Host "`n--- Saved Commands ---" -ForegroundColor Cyan
             Write-Host ""
-        # Define approximate column widths for formatting
-        $indexWidth = 6
-        $nameWidth = 20
-        $listWidth = 15  # Adjust width for the new List column as needed
-        $contentDisplayWidth = 50 # Adjust remaining width for Command Content display
 
-        # Create header strings using calculated padding
-        $headerLine1 = "{0} {1} {2} {3}" -f `
-            "Index".PadRight($indexWidth), `
-            "Name".PadRight($nameWidth), `
-            "List".PadRight($listWidth), `
-            "Command Content"
-        $headerLine2 = "{0} {1} {2} {3}" -f `
-            "".PadRight($indexWidth, '-'), `
-            "".PadRight($nameWidth, '-'), `
-            "".PadRight($listWidth, '-'), `
-            "".PadRight($contentDisplayWidth, '-') # Use content display width for dashes
+        $i = 1 # Initialize row counter for odd/even coloring
 
-        Write-Host $headerLine1
-        Write-Host $headerLine2
-        
-        # Loop through the processed command data
         foreach ($commandRow in $processedCommandData) {
-
-            # --- Calculate List Name from SourceFile ---
-            $listName = '(Error)' # Default value in case SourceFile is missing/invalid
-            if ($commandRow.PSObject.Properties.Match('SourceFile').Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($commandRow.SourceFile)) {
-                $fileName = [System.IO.Path]::GetFileNameWithoutExtension($commandRow.SourceFile)
-
-                # Check for default file name (handle future rename)
-                if ($fileName -eq 'pp_commands' -or $fileName -eq 'MasterCommands') {
-                     $listName = 'MasterCommands'
-                }
-                # Check for grouped file name pattern
-                elseif ($fileName -match '^pp_commands_(.+)$') {
-                     $listName = $Matches[1] # Use the captured group name
-                } else {
-                     # Handle unexpected file names, maybe just show the raw filename?
-                     $listName = $fileName # Fallback to filename if pattern doesn't match
-                     Write-Debug "Could not determine list name from unexpected filename pattern: $fileName"
-                }
+            # Prepare parameters for the new function
+            $funcParams = @{
+                Index         = $commandRow.Index
+                Name          = $commandRow.CustomName
+                CommandScript = $commandRow.CommandScript
+                RowNumber     = $i
+                # ColorMode     = $effectiveColorMode
+                # ColorConfig   = $powerpathConfi
             }
-            # --- End Calculate List Name ---
-
-            # Format existing columns
-            $indexStr = $commandRow.Index.ToString().PadLeft($indexWidth)
-            $nameStr = $commandRow.CustomName.PadRight($nameWidth)
-            $contentStr = $commandRow.CommandScript
-
-            # Format the NEW List column
-            $listNameStr = $listName.PadRight($listWidth)
-
-            # Simple truncation for Command Content display
-            if ($contentStr.Length -gt $contentDisplayWidth) {
-                 $contentStr = $contentStr.Substring(0, $contentDisplayWidth - 2) + "..."
+            # Conditionally add ConditionValue if the property exists on the object
+            if ($commandRow.PSObject.Properties.Match('Condition').Count -gt 0) {
+                 $funcParams.ConditionValue = $commandRow.Condition
             }
-
-            # Output the row INCLUDING the new $listNameStr
-            Write-Host "$indexStr $nameStr $listNameStr $contentStr"
+    
+            # Call the new function and write its multi-line output
+            $formattedOutput = Format-PowerPathCommandRow @funcParams
+            Write-Host $formattedOutput
+    
+            $i++ # Increment row counter
         }
-        Write-Host "" # Footer Space
-        # --- end main command processing logic ---
 
+        # # --- end main command processing logic ---
+        #endregion
     
         } else {
+        #region Path Listing Logic    
         # --- Determine Effective Color Mode ---
         # Priority: Command-line parameter -> Config file -> Default (1)
         $effectiveColorMode = 1
@@ -916,7 +920,7 @@ switch ($Command.ToLower()) {
          Write-Host "" # Footer Space
          #endregion LIST COMMAND
     }
-}
+    }
     'remove' {
         #region REMOVE COMMAND
         Write-Debug "DEBUG: Remove command detected. Set: $($PSCmdlet.ParameterSetName)"
@@ -1133,16 +1137,23 @@ switch ($Command.ToLower()) {
                 } elseif ($removalType -eq 'powerpath_commands') {
                     # --- Format for COMMAND file (CommandScript, CustomName) ---
                     Write-Debug "Remove: Saving $($contentToSave.Count) command items back to $targetDataFile."
-                    $csvContent.Add('"CommandScript","CustomName"') # CORRECTED Header
+                    $csvContent.Add('"Index","CommandScript","CustomName"') # CORRECTED Header
                     # Use $contentToSave directly, selecting only needed properties
-                    # No re-indexing or sorting typically needed/meaningful for commands by name
-                    $contentToSave | Select-Object -Property CommandScript, CustomName | ForEach-Object {
+                    $contentToSave | ForEach-Object { 
                         # Handle potential $null values during replacement
+                        $indexValue = if ($_.PSObject.Properties.Name -contains 'Index') { $_.Index } else { '' } # Get Index safely
                         $escapedContent = if ($null -ne $_.CommandScript) { $_.CommandScript -replace '"','""' } else { '' } # Use CommandScript
                         $escapedName = if ($null -ne $_.CustomName) { $_.CustomName -replace '"','""' } else { '' }
-                        $csvContent.Add(('"{0}","{1}"' -f $escapedContent, $escapedName)) # Format excludes Index
+                        $csvContent.Add(('"{0}","{1}","{2}"' -f $indexValue, $escapedContent, $escapedName))
                     }
-                    # NOTE: $reindexedContentToSave remains $null in this branch, which is correct
+
+                    # $contentToSave | Select-Object -Property CommandScript, CustomName | ForEach-Object {
+                    #     # Handle potential $null values during replacement
+                    #     $escapedContent = if ($null -ne $_.CommandScript) { $_.CommandScript -replace '"','""' } else { '' } # Use CommandScript
+                    #     $escapedName = if ($null -ne $_.CustomName) { $_.CustomName -replace '"','""' } else { '' }
+                    #     $csvContent.Add(('"{0}","{1}","{2}"' -f $escapedContent, $escapedName)) # Format excludes Index
+                    # }
+                    # # NOTE: $reindexedContentToSave remains $null in this branch, which is correct
 
                 } else {
                     # This check is redundant due to earlier checks but good practice
@@ -1170,7 +1181,7 @@ switch ($Command.ToLower()) {
                         if($removalType -eq 'powerpath') {
                             '"Index","Path","CustomName"' | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
                         } elseif ($removalType -eq 'powerpath_commands') {
-                            '"CommandScript","CustomName"' | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
+                            '"Index","CommandScript","CustomName"' | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
                         } else {
                             Clear-Content -Path $targetDataFile -ErrorAction SilentlyContinue # Fallback, clear unknown
                         }
@@ -1469,7 +1480,12 @@ switch ($Command.ToLower()) {
                         ($row.PSObject.Properties.Name -contains 'CustomName' -and $row.CustomName -eq $customNameToMatch)) {
 
                         # Found the row - create a new object with the NEW CustomName and correct content property
-                        $props = @{ CustomName = $NewName } # Apply the NEW CustomName
+                        $props = @{
+                            # <<< MODIFIED: Add original Index from $row safely
+                            Index      = if ($row.PSObject.Properties.Name -contains 'Index') { $row.Index } else { Write-Warning "Rename: Original row (CustomName '$($row.CustomName)') missing Index property!"; '' };
+                            CustomName = $NewName # Apply the NEW CustomName
+                        }
+                        
                         if ($renameType -eq 'powerpath_commands') {
                             $props.CommandScript = $currentRowContent # Keep original script block content
                         } else { # Must be 'powerpath' type
@@ -1531,17 +1547,18 @@ switch ($Command.ToLower()) {
                         $cmdScript = if($item.PSObject.Properties.Name -contains 'CommandScript') { $item.CommandScript } else { Write-Warning "Missing CommandScript during command save prep"; $null }
                         $custName = if($item.PSObject.Properties.Name -contains 'CustomName') { $item.CustomName } else { Write-Warning "Missing CustomName during command save prep"; $null }
                         if ($null -ne $cmdScript -and $null -ne $custName) {
-                            $commandsToSave += [PSCustomObject]@{ CommandScript = $cmdScript; CustomName = $custName }
+                            $commandsToSave += [PSCustomObject]@{ Index = $item.Index; CommandScript = $cmdScript; CustomName = $custName }
                         }
                     }
 
                     Write-Debug "Rename: Saving $($commandsToSave.Count) command items back to $targetDataFile."
-                    $csvContent.Add('"CommandScript","CustomName"') # CORRECTED Header
+                    $csvContent.Add('"Index","CommandScript","CustomName"') # CORRECTED Header
                     $commandsToSave | ForEach-Object { # Iterate through the filtered/selected objects
                         # Handle potential $null values during replacement
+                        $indexValue = if ($_.PSObject.Properties.Name -contains 'Index') { $_.Index } else { '' } 
                         $escapedContent = if ($null -ne $_.CommandScript) { $_.CommandScript -replace '"','""' } else { '' }
                         $escapedName = if ($null -ne $_.CustomName) { $_.CustomName -replace '"','""' } else { '' }
-                        $csvContent.Add(('"{0}","{1}"' -f $escapedContent, $escapedName)) # Format excludes Index
+                        $csvContent.Add(('"{0}","{1}","{2}"' -f $indexValue, $escapedContent, $escapedName)) # Format excludes Index
                     }
                     # NOTE: $reindexedContentToSave remains $null in this branch, which is correct
 
@@ -1780,56 +1797,16 @@ switch ($Command.ToLower()) {
         # --- End Resolve Inputs ---
 
         # --- Main Execution ---
-        function Test-CommandConditionFromDefaultCsv {
-            param(
-                [Parameter(Mandatory=$true)]
-                [string]$CommandName, # The CustomName/VariableName to look up
         
-                [Parameter(Mandatory=$true)]
-                [string]$DefaultCsvPath, # Path from $Global:PowerPath_DefaultCommandFile
-        
-                # Output variable to store potential evaluation error message
-                [ref]$ConditionErrorMsg
-            )
-        
-            $conditionString = $null
-            # Silently check default CSV
-            if (Test-Path -LiteralPath $DefaultCsvPath -PathType Leaf) {
-                try {
-                    $defaultCommands = Import-Csv -LiteralPath $DefaultCsvPath -ErrorAction SilentlyContinue # Suppress import errors
-                    if ($null -ne $defaultCommands) {
-                        $csvEntry = $defaultCommands | Where-Object { $_.CustomName -ceq $CommandName } # Case-sensitive match
-                        if ($null -ne $csvEntry -and $csvEntry.PSObject.Properties.Name -contains 'Condition') {
-                            $conditionString = $csvEntry.Condition
-                        }
-                    }
-                } catch {
-                    Write-Warning "Error reading or parsing default command CSV '$DefaultCsvPath' while checking condition for '$CommandName': $($_.Exception.Message)"
-                }
-            }
-        
-            # Evaluate condition if found
-            if (-not [string]::IsNullOrWhiteSpace($conditionString)) {
-                Write-Verbose "Evaluating Condition from default CSV for '$CommandName': $conditionString"
-                try {
-                    $condBlock = [ScriptBlock]::Create($conditionString)
-                    $conditionResult = $condBlock.InvokeReturnAsIs()
-                    $run = [bool]$conditionResult
-                    Write-Verbose "Condition from default CSV result for '$CommandName': $run"
-                    return $run # Return $true or $false based on evaluation
-                } catch {
-                    $errorMessage = "Condition evaluation FAILED (from default CSV) for '$CommandName'. Condition: '$conditionString'. Error: $($_.Exception.Message)."
-                    Write-Warning $errorMessage
-                    $ConditionErrorMsg.Value = $errorMessage # Pass error message back via reference parameter
-                    return $false # Treat evaluation error as condition false
-                }
-            } else {
-                # No condition found in default CSV for this command name
-                return $true # Default to run if no condition defined
-            }
-        }
         $allResultsByList = @{} # For final report
         $script:StopPPRun = $false # Reset stop flag for this run
+        
+        # Determine if this is a single command variable run
+        $isSingleCommandRun = $false
+        if ($actionsToPerform.Count -eq 1 -and $actionsToPerform[0].Type -eq 'command') {
+            $isSingleCommandRun = $true
+        }
+        Write-Debug "Is single command run? $isSingleCommandRun"
 
         try { # Outer Try for Env Var cleanup
             $env:PP_IS_NESTED_RUN = 'true'
@@ -1854,7 +1831,9 @@ switch ($Command.ToLower()) {
                     "Command:$($action.Variable.Name)"
                 }
 
-                Write-Host "`n--- Processing $($action.Type): '$($action.Input)' (Name: '$listName', Source: $(if($action.Type -eq 'list'){$action.Path}else{'$'+$action.Variable.Name})) ---" -ForegroundColor Cyan
+                if (-not $isSingleCommandRun) {
+                    Write-Host "`n--- Processing $($action.Type): '$($action.Input)' ---" -ForegroundColor Cyan
+                }
 
                 if ($script:StopPPRun) {
                     Write-Host "Skipping $($action.Type) '$($action.Input)' because BreakOnError was triggered earlier." -ForegroundColor Yellow
@@ -1933,9 +1912,14 @@ switch ($Command.ToLower()) {
                             $runInParallel = $Parallel -and ($action.Type -eq 'list') -and ($commandsToExecute.Count -gt 1)
 
                             if (-not $runInParallel) {
-                                # --- Sequential Execution ---
+                                #region --- Sequential Execution ---
                                 Write-Debug "Executing $($commandsToExecute.Count) command(s) sequentially for '$listName' (Iteration $iter)..."
                                 $cmdIdx = 0
+                                # --- Define output control vars ONCE per command ---
+                                # $isSingleCommandRun was determined before the action loop
+                                # Determine if live output should be shown for this specific command
+                                $showLiveOutput = (-not $isSingleCommandRun) -or ($VerbosePreference -ne 'SilentlyContinue')
+                                # ---------------------------------------------------
                                 foreach ($cmdInfo in $commandsToExecute) {
                                      $cmdIdx++
                                      if ($script:StopPPRun) { 
@@ -2034,84 +2018,135 @@ switch ($Command.ToLower()) {
                                         $shouldRun = $true
                                         Write-Verbose "[$cmdIdx] No condition string found or string was empty, defaulting to run."
                                     } # End condition evaluation
+                                    
+                                    # Store the final results of the evaluation IF a condition existed initially.
+                                    if (-not [string]::IsNullOrWhiteSpace($cmdInfo.Condition) -or ($action.Type -eq 'command' -and -not [string]::IsNullOrWhiteSpace($conditionString))) {
+                                        # This checks if a condition was originally present either in the CSV row OR retrieved for a command variable.
+                                        # We store the OUTCOME ($shouldRun, $conditionEvaluationError) and the original string ($conditionString).
+                                        Write-Verbose "Verbose: Adding/Updating Condition Props on cmdInfo for '$($cmdInfo.CommandString)' | CondStr='$conditionString' | ShouldRun='$shouldRun'"
 
+                                        $cmdInfo | Add-Member -MemberType NoteProperty -Name ConditionString    -Value $conditionString -Force
+                                        $cmdInfo | Add-Member -MemberType NoteProperty -Name ConditionResult    -Value $shouldRun       -Force # Use the final $shouldRun
+                                        $cmdInfo | Add-Member -MemberType NoteProperty -Name ConditionEvalError -Value $conditionEvaluationError -Force # Use the final $conditionEvaluationError
+                                    } else {
+                                        # Ensure properties are removed if no condition was ever present for this cmdInfo
+                                        # (Prevents carrying over properties if $cmdInfo object was reused - safer)
+                                        if ($cmdInfo.PSObject.Properties.Name -contains 'ConditionString')    { $cmdInfo.PSObject.Properties.Remove('ConditionString'); Write-Host "DEBUG: Removing CondStr from cmdInfo for '$($cmdInfo.CommandString)'" -ForegroundColor DarkGray }
+                                        if ($cmdInfo.PSObject.Properties.Name -contains 'ConditionResult')    { $cmdInfo.PSObject.Properties.Remove('ConditionResult') }
+                                        if ($cmdInfo.PSObject.Properties.Name -contains 'ConditionEvalError') { $cmdInfo.PSObject.Properties.Remove('ConditionEvalError') }
+                                    }
+                                    
                                     # --- Skip Handling (uses $shouldRun determined above) ---
                                     if (-not $shouldRun) {
                                         $listSkipConditionCount++
                                         # Create the skipped result object (using Add-Member fix)
                                         $skippedResult = $cmdInfo | Select-Object *
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name Status       -Value 'SkippedCondition' -Force
-                                        # ... Add other standard properties ...
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name ErrorRecord  -Value $conditionEvaluationError -Force
-                                        $currentListResults.Add($skippedResult)
-
-                                        # Real-time output for condition skip
-                                        $isSingleCommandAction = ($action.Type -eq 'command') # Need $action here
-                                        $showOutput = (-not $isSingleCommandAction) -or ($VerbosePreference -ne 'SilentlyContinue')
-                                        if ($showOutput) { Write-Host "[$cmdIdx] Skipping > [$($cmdInfo.CustomName)]... ⚪ (Condition)" -ForegroundColor Gray }
-                                        continue # Skip to the next command
-                                    }
-                                    # --- <<< END CORRECTED Condition Evaluation Logic <<< ---
-
-                                    if (-not $shouldRun) {
-                                        $listSkipConditionCount++ # Increment specific counter
-
-                                        # Create the skipped result object
-                                        $skippedResult = $cmdInfo | Select-Object * # Copy base info
-                                        $skippedResult | Add-Member -MemberType NoteProperty -Name Status       -Value 'SkippedCondition' -Force # Set the new status
-                                        $skippedResult | Add-Member -MemberType NoteProperty -Name StartTime    -Value $null -Force
-                                        $skippedResult | Add-Member -MemberType NoteProperty -Name EndTime      -Value $null -Force
-                                        $skippedResult | Add-Member -MemberType NoteProperty -Name Duration     -Value ([TimeSpan]::Zero) -Force
-                                        $skippedResult | Add-Member -MemberType NoteProperty -Name Output       -Value $null -Force
-                                        $skippedResult | Add-Member -MemberType NoteProperty -Name ErrorRecord  -Value $conditionEvaluationError -Force # Store condition error if any
-                                        $currentListResults.Add($skippedResult)
-
-                                        # --- Real-time output for condition skip ---
-                                        $isSingleCommandAction = ($action.Type -eq 'command')
-                                        $showOutput = (-not $isSingleCommandAction) -or ($VerbosePreference -ne 'SilentlyContinue')
-                                        if ($showOutput) {
-                                            # Using Gray color as suggested for skipped
-                                            Write-Host "[$cmdIdx] Skipping > [$($cmdInfo.CustomName)]... ⚪ (Condition False)" -ForegroundColor Gray
+                                        $skippedResult | Add-Member -MemberType NoteProperty -Name ConditionString -Value $conditionString -Force
+                                        $skippedResult | Add-Member -MemberType NoteProperty -Name ConditionResult -Value $false -Force
+                                        # --- Handle skip result (Store or Print) ---
+                                        $finalResultObject = $skippedResult # Assign the skipped result
+                                        if ($isSingleCommandRun) {
+                                            Format-SingleCommandOutputLine -Result $finalResultObject
+                                            $script:StopPPRun = $true
+                                        } else {
+                                            $currentListResults.Add($finalResultObject)
                                         }
-                                        # --- End real-time output ---
+                                        # --- End skip result handling ---
+                                        $skippedResult = $null # Clear var
+
+                                        # $isSingleCommandAction = ($action.Type -eq 'command')
+                                        # $showOutput = (-not $isSingleCommandAction) -or ($VerbosePreference -ne 'SilentlyContinue') # Keep visibility logic if desired
+                                        if ($showLiveOutput) {
+                                            # Determine color: Yellow if evaluation failed, Red if condition was just false
+                                            $conditionColor = if ($null -ne $conditionEvaluationError) { 'Yellow' } else { 'Red' }
+                                            # Write the line using CommandString and the condition string
+                                            Write-Host "[$cmdIdx] Skipping > [$($cmdInfo.CommandString)] - " -NoNewline -ForegroundColor Gray # Main part is Gray
+                                            Write-Host "{$($conditionString)}" -ForegroundColor $conditionColor # Condition colored Red/Yellow
+                                            # If there was an error evaluating, show it as a warning
+                                            if ($null -ne $conditionEvaluationError) {
+                                                Write-Warning "Condition evaluation failed: $conditionEvaluationError"
+                                            }
+                                        }
+                                        # --- End Ideal Skip Output ---
 
                                         continue # Skip to the next command in the foreach loop
                                     }
-                                    # --- <<< END ADDED <<< ---
-                                     
-                                     $invokeParams = @{ CommandInfo = $cmdInfo; CaptureOutput = $true }
-                                     $cmdResult = Invoke-CommandTracked @invokeParams
+                                    # --- <<< END CORRECTED Condition Evaluation Logic <<< ---
+                                     # --- Execute If Not Skipped ---
 
-                                     # --- MODIFIED: Conditional Real-time Output (only runs if not skipped by condition) ---
-                                    $isSingleCommandAction = ($action.Type -eq 'command')
-                                    $showOutput = (-not $isSingleCommandAction) -or ($VerbosePreference -ne 'SilentlyContinue')
+                                    # --- Ideal Output: Step 2: Print Running Line ---
+                                    # $isSingleCommandAction = ($action.Type -eq 'command')
+                                    # $showOutput = (-not $isSingleCommandAction) -or ($VerbosePreference -ne 'SilentlyContinue') # Visibility logic
+                                    if ($showLiveOutput) {
+                                        # Use CommandString, no status icon or time here
+                                        Write-Host "[$cmdIdx] Running > [$($cmdInfo.CommandString)]..."
+                                    }
+                                    # --- End Step 2 ---
 
-                                    # The initial "Running..." message should reflect actual execution attempt
-                                    if ($showOutput) { Write-Host "[$cmdIdx] Running > [$($cmdInfo.CustomName)]..." -NoNewline }
+                                    # --- Execute the Command (Invoke-CommandTracked captures output) ---
+                                    # Ensure Invoke-CommandTracked captures StdOut/StdErr into $cmdResult.Output
+                                    $invokeParams = @{ CommandInfo = $cmdInfo; CaptureOutput = $true }
+                                    $cmdResult = Invoke-CommandTracked @invokeParams
+                                    # --- End Execution ---
 
+                                    # --- Ideal Output: Step 3: Print Captured Output/Error ---
+                                    if ($showLiveOutput) {
+                                        if (-not [string]::IsNullOrWhiteSpace($cmdResult.Output)) {
+                                            # Write the captured output directly
+                                            Write-Host $cmdResult.Output
+                                            Write-Host ""
+                                        }
+                                        # If it failed but output was empty, show the ErrorRecord
+                                        if ($cmdResult.Status -eq 'Failure' -and [string]::IsNullOrWhiteSpace($cmdResult.Output) -and $null -ne $cmdResult.ErrorRecord) {
+                                            Write-Warning ($cmdResult.ErrorRecord | Out-String).Trim()
+                                        }
+                                        # Optional: Add spacing if output was displayed
+                                        # if (-not [string]::IsNullOrWhiteSpace($cmdResult.Output)) { Write-Host "" }
+                                    }
+                                    # --- End Step 3 ---
+
+                                    # --- Update Counters and Handle BreakOnError ---
                                     if ($cmdResult.Status -eq 'Success') {
-                                        if ($showOutput) { Write-Host "🟢 ($($cmdResult.Duration.TotalSeconds.ToString('F3'))s)" -ForegroundColor Green }
                                         $listSuccessCount++
                                     } else { # Failure
-                                        if ($showOutput) { Write-Host "🔴 ($($cmdResult.Duration.TotalSeconds.ToString('F3'))s)" -ForegroundColor Red }
-                                        else { Write-Host "🔴 Command '$($cmdInfo.CustomName)' failed." -ForegroundColor Red } # Output failure even if !showOutput
-                                        if ($cmdResult.ErrorRecord) {
-                                            # Display ErrorRecord as Warning for better visibility
-                                            $errMsg = ($cmdResult.ErrorRecord | Out-String).Trim()
-                                            if (-not [string]::IsNullOrWhiteSpace($errMsg)) { Write-Warning $errMsg }
-                                        }
                                         $listFailCount++
+                                        # If it failed, *now* check BreakOnError (original logic is fine)
                                         if ($BreakOnError) {
                                             Write-Warning "BreakOnError triggered by command failure (Name: '$($cmdInfo.CustomName)', Index: $cmdIdx in $listName)."
                                             $script:StopPPRun = $true
                                         }
                                     }
                                     # --- End Conditional Output ---
-                                    $currentListResults.Add($cmdResult) # Add result only if executed
+                                    
+                                    # --- Handle execution result (Store or Print) ---
+                                    $finalResultObject = $cmdResult # Assign the executed result
+                                    if ($isSingleCommandRun) {
+                                        Format-SingleCommandOutputLine -Result $finalResultObject
+                                        # $script:StopPPRun = $true
+                                    } else {
+                                        $currentListResults.Add($finalResultObject)
+                                        # Print live output only if storing for list report
+                                        if ($showLiveOutput) {
+                                            if (-not [string]::IsNullOrWhiteSpace($cmdResult.Output)) {
+                                                Write-Host $cmdResult.Output
+                                                Write-Host ""
+                                            }
+                                            if ($cmdResult.Status -eq 'Failure' -and [string]::IsNullOrWhiteSpace($cmdResult.Output) -and $null -ne $cmdResult.ErrorRecord) {
+                                                Write-Warning ($cmdResult.ErrorRecord | Out-String).Trim()
+                                            }
+                                        }
+                                    }
+                                    # --- End execution result handling ---
+                                    $cmdResult = $null # Clear var
+
+                                     # Add result only if executed
                                     if ($script:StopPPRun) { break } # Check StopPPRun after processing result
                                     } # End foreach cmdInfo (sequential)
+                                    #endregion Sequential
                             } else {
-                                # --- Parallel Execution (Integrated from User's Previous Version) ---
+                                #region Parallel Execution (Integrated from User's Previous Version) ---
                                 Write-Debug "Starting parallel execution for list '$listName' with $($commandsToExecute.Count) commands using Invoke-CommandTracked"
                                 $sync = [Hashtable]::Synchronized(@{ Break = $false })
                                 $parallelContext = [PSCustomObject]@{
@@ -2240,6 +2275,8 @@ switch ($Command.ToLower()) {
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name Duration     -Value ([TimeSpan]::Zero) -Force
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name Output       -Value $null -Force
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name ErrorRecord  -Value $conditionEvaluationError -Force # Store error if any
+                                        $skippedResult | Add-Member -MemberType NoteProperty -Name ConditionString    -Value $conditionString -Force
+                                        $skippedResult | Add-Member -MemberType NoteProperty -Name ConditionResult    -Value $false           -Force
                                         return $skippedResult # Exit this thread's execution
                                     }
                                     # --- <<< END CORRECTED Parallel Condition Evaluation Logic <<< ---
@@ -2290,13 +2327,6 @@ switch ($Command.ToLower()) {
                                         } else { Write-Warning "PARALLEL-POST: Received a null result object from a parallel thread." }
                                     }
                                 } else { Write-Warning "PARALLEL-POST: Collected results variable was null after parallel execution." }
-                                # Sort results as parallel execution order is non-deterministic
-                                $currentListResults = $currentListResults | Sort-Object OriginalIndex
-                                # Update counters based on collected results
-                                # $listSuccessCount += ($currentListResults | Where-Object {$_.Status -eq 'Success'}).Count
-                                # $listFailCount += ($currentListResults | Where-Object {$_.Status -eq 'Failure'}).Count
-                                # $listSkipCount += ($currentListResults | Where-Object {$_.Status -eq 'Skipped'}).Count
-                                # Update global Stop flag if break was signalled
                                 if ($sync.Break) { $script:StopPPRun = $true }
 
                             } # End if/else parallel
@@ -2304,39 +2334,43 @@ switch ($Command.ToLower()) {
                         } # End for iteration loop
                     } catch { # Catch errors during execution phase
                          Write-Error "Unexpected error during command execution for '$($action.Input)': $($_.Exception.Message)"
-                         $listFailCount += ($commandsToExecute.Count - $listSuccessCount - $listSkipCount)
-                         if ($BreakOnError) { $script:StopPPRun = $true }
+                         $remainingCmds = $commandsToExecute.Count - $listSuccessCount - $listFailCount - $listSkipBreakCount - $listSkipConditionCount
+                        if ($remainingCmds -gt 0) { $listFailCount += $remainingCmds } # Assume remaining ones failed
+                        if ($BreakOnError) { $script:StopPPRun = $true }
                     } finally { $stopwatchAction.Stop() }
+                    # === Calculate FINAL counts AFTER iteration loop ===
+                    $finalSuccessCount = ($currentListResults | Where-Object Status -eq 'Success').Count
+                    $finalFailCount = ($currentListResults | Where-Object Status -eq 'Failure').Count
+                    $finalSkipConditionCount = ($currentListResults | Where-Object Status -eq 'SkippedCondition').Count
+                    $finalSkipBreakCount = ($currentListResults | Where-Object Status -eq 'Skipped').Count
+                    # ====================================================
 
                     # --- Summary for this Action ---
-                    Write-Host "---"
-                    Write-Host "Action '$($action.Input)' Summary:" -ForegroundColor Cyan
-                    Write-Host "Execution Time: $($stopwatchAction.Elapsed.TotalSeconds.ToString('F3'))s" -ForegroundColor Cyan
-
-                    # Build more detailed skipped message using new counters
+                   # --- Consolidated Processing Footer (with counts) ---
+                if (-not $isSingleCommandRun) { # Added conditional check from previous step
                     $skippedParts = [System.Collections.Generic.List[string]]::new()
-                    if ($listSkipConditionCount -gt 0) { $skippedParts.Add("$listSkipConditionCount skipped (Condition)") }
-                    if ($listSkipBreakCount -gt 0) { $skippedParts.Add("$listSkipBreakCount skipped (BreakOnError)") }
-                    $skippedMsg = if ($skippedParts.Count -gt 0) { ", $($skippedParts -join ', ')" } else { "" }
-
-                    # Use the new counters in the main result line
-                    Write-Host "Result: $listSuccessCount succeeded, $listFailCount failed$skippedMsg / $listTotalPotentialCommands defined command(s)" -ForegroundColor Cyan
-                    # --- END MODIFIED ---
-                    Write-Host "Processing complete for [$listName]!" -ForegroundColor Cyan
-                    Write-Host "---"
+                    # Use FINAL counts here
+                    if ($finalSkipConditionCount -gt 0) { $skippedParts.Add("$finalSkipConditionCount Condition") }
+                    if ($finalSkipBreakCount -gt 0) { $skippedParts.Add("$finalSkipBreakCount BreakOnError") }
+                    $skippedSummary = if ($skippedParts.Count -gt 0) { ", $($skippedParts -join '/') Skipped" } else { "" }
+                    # Use FINAL counts and total results count
+                    $totalExecutedOrSkipped = $currentListResults.Count # Total items processed across iterations
+                    # You might want $listTotalPotentialCommands * $iterationCount for the 'defined' part if relevant
+                    Write-Host "Processing complete for command list [$($action.Input)] in $($stopwatchAction.Elapsed.TotalSeconds.ToString('F3'))s ! ($finalSuccessCount Succeeded, $finalFailCount Failed$skippedSummary / $totalExecutedOrSkipped processed)" -ForegroundColor White # Or Cyan
+                # --- End Consolidated Footer ---
 
                     # Store results for the final report
                     if (-not [string]::IsNullOrWhiteSpace($listName)) {
                         if ($allResultsByList.ContainsKey($listName)) { $allResultsByList[$listName].AddRange($currentListResults) }
                         else { $allResultsByList[$listName] = $currentListResults }
                     } else { Write-Warning "Could not store results - listName was empty for input '$($action.Input)'." }
-
+                }
                 } else { # ($commandsToExecute.Count -eq 0)
                      Write-Warning "No valid commands found to execute for '$($action.Input)'. Check CSV content (especially 'CommandScript' column) or variable definition."
                      if (-not [string]::IsNullOrWhiteSpace($listName)) { if (-not $allResultsByList.ContainsKey($listName)) { $allResultsByList[$listName] = [System.Collections.Generic.List[PSCustomObject]]::new() } }
                 }
                 # --- End Execute Prepared Commands ---
-
+            
             } # --- End Main Action Execution Loop ---
 
         } # End Outer Try for execution
@@ -2348,6 +2382,7 @@ switch ($Command.ToLower()) {
         }
 
         # --- Final Report Generation ---
+    if (-not $isSingleCommandRun) {
         Write-Host "`n--- Command Status Report ---" -ForegroundColor Cyan
         if ($allResultsByList.Count -gt 0) {
             foreach ($reportListName in $allResultsByList.Keys | Sort-Object) {
@@ -2358,62 +2393,107 @@ switch ($Command.ToLower()) {
                      $currentIter = $iterGroup.Name
                      $headerSuffix = if ($iterationCount -gt 1) { " [Iteration $currentIter/$iterationCount]" } else { "" }
                      $header = "List/Command: [$reportListName]$headerSuffix"
-                     Write-Host $header -ForegroundColor Magenta
+                     Write-Host $header -ForegroundColor Blue
                      $resultsForThisIteration = $iterGroup.Group | Sort-Object OriginalIndex
                      if ($resultsForThisIteration.Count -eq 0) { Write-Host " (No results recorded for this list/iteration)"; continue }
                      foreach ($result in $resultsForThisIteration) {
+                        # Reset flag for each result
+                        $script:printConditionManually = $false
+                        # --- Prepare placeholder for condition details ---
+                        $conditionOutputInfo = $null # Will store hashtable if condition exists
+                    
+                        # --- 1. Determine Base Info (Same as before) ---
                         $statusIndicator = switch ($result.Status) {
                             'Success'          { "🟢" }
                             'Failure'          { "🔴" }
                             'Skipped'          { "⚪" } # For BreakOnError
-                            'SkippedCondition' { "⚪" } # For Condition skips (Use same symbol as requested)
+                            'SkippedCondition' { "⚪" } # For Condition skips
                             default            { "❓" }
                         }
-                         $durationString = if ($null -ne $result.Duration) { " ($($result.Duration.TotalSeconds.ToString('N3'))s)" } else { "" }
-                         $outputLine = "$statusIndicator#$($result.OriginalIndex)$durationString > $($result.CommandString)"
-
-                        if ($result.Status -eq 'Failure' -and $null -ne $result.ErrorRecord) {
-                            # --- ADD Check for CommandNotFoundException ---
-                            $isCommandNotFound = $false
-                            if ($result.ErrorRecord.Exception -is [System.Management.Automation.CommandNotFoundException] -or
-                                # Check inner exception too, just in case
-                                ($null -ne $result.ErrorRecord.Exception.InnerException -and $result.ErrorRecord.Exception.InnerException -is [System.Management.Automation.CommandNotFoundException])) {
-                                $isCommandNotFound = $true
-                            }
-
-                            if ($isCommandNotFound -and $result.ExecutedInParallel) { # Check if it happened during parallel run
-                                # Provide the helpful message instead of the raw error
-                                $outputLine += " - Error: Command not found in parallel execution context. Consider adding it as a PowerPath command via 'pp add -N ... -c { ... }' instead of defining it only in your PowerShell profile."
-                                # Optionally change the status indicator? Maybe keep it red?
+                        # Show duration only if executed (Success or Failure)
+                        $durationString = if ($result.Status -match 'Success|Failure') {
+                                           if ($null -ne $result.Duration) { " ($($result.Duration.TotalSeconds.ToString('N3'))s)" } else { "" }
+                                       } else { "" }
+                        $outputLine = "$statusIndicator#$($result.OriginalIndex)$durationString > $($result.CommandString)"
+                    
+                        # --- 2. Check for Condition Info and Prepare Details ---
+                        if ($result.PSObject.Properties.Name -contains 'ConditionString' -and -not [string]::IsNullOrWhiteSpace($result.ConditionString)) {
+                            $script:printConditionManually = $true # Signal manual print
+                    
+                            $condStr = $result.ConditionString
+                            $condResult = if ($result.PSObject.Properties.Name -contains 'ConditionResult') { $result.ConditionResult } else { $null }
+                            $condEvalError = if ($result.PSObject.Properties.Name -contains 'ConditionEvalError') { $result.ConditionEvalError } else { $null }
+                    
+                            # Determine Status Text & Color
+                            $conditionStatusText = ""
+                            $conditionColor = "Gray"
+                            $reason = $null
+                    
+                            if ($null -ne $condEvalError) {
+                                $conditionStatusText = "C=ERR"
+                                $conditionColor = "Yellow"
+                                $reason = $condEvalError -replace '^PARALLEL-WARN:\s*' -replace 'Condition evaluation FAILED.*?Error:\s*'
+                            } elseif ($null -ne $condResult) {
+                                $conditionStatusText = if ($condResult) { "C=T" } else { "C=F" }
+                                $conditionColor = if ($condResult) { "Gray" } else { "DarkGray" }
                             } else {
-                                # Show the original error message for other types of failures or sequential runs
-                                $errorMsg = try { ($result.ErrorRecord.Exception.Message).Trim() } catch { $result.ErrorRecord.ToString() }
-                                $outputLine += " - Error: $errorMsg"
+                                $conditionStatusText = "C=?" # Fallback
                             }
-                            # --- END Check ---
-
-                        } elseif ($result.Status -eq 'Skipped') {
-                            $outputLine += " - Skipped (BreakOnError)"
-                        }elseif ($result.Status -eq 'SkippedCondition') { # Condition case
-                            $outputLine += " - Skipped (Condition)"
-                            # Check if there was a condition evaluation error message stored in ErrorRecord
-                            # Note: We stored the simple string message there for parallel compatibility
-                            if ($null -ne $result.ErrorRecord -and $result.ErrorRecord -is [string] -and -not [string]::IsNullOrWhiteSpace($result.ErrorRecord)) {
-                                # Remove the PARALLEL-WARN prefix if present for cleaner reporting
-                                $reason = $result.ErrorRecord -replace '^PARALLEL-WARN:\s*'
-                                $outputLine += " - Reason: $reason"
+                    
+                            # Store details needed for printing
+                            $conditionOutputInfo = @{
+                                StatusText = $conditionStatusText
+                                Color = $conditionColor
+                                Script = $condStr
+                                Reason = $reason
                             }
-                            # Optional: Add a generic message if ErrorRecord is null but status is SkippedCondition
-                            # elseif ($null -eq $result.ErrorRecord) {
-                            #    $outputLine += " - Reason: Condition evaluated to false"
-                            # }
                         }
-                        Write-Host $outputLine
-                     } # End foreach result
+                    
+                        # --- 3. Append OTHER details ONLY IF Manual Print is NOT needed ---
+                        if (-not $script:printConditionManually) {
+                            # Keep your existing logic for appending Error/Skipped details here
+                            if ($result.Status -eq 'Failure' -and $null -ne $result.ErrorRecord) {
+                               # --- Original Failure Handling ---
+                                $isCommandNotFound = $false
+                                # ... (CommandNotFoundException check) ...
+                                if ($isCommandNotFound -and $result.ExecutedInParallel) {
+                                     $outputLine += " - Error: Command not found..." # Abbreviated
+                                } else {
+                                     $errorMsg = try { ($result.ErrorRecord.Exception.Message).Trim() } catch { $result.ErrorRecord.ToString() }
+                                     $outputLine += " - Error: $errorMsg"
+                                }
+                                # --- End Original Failure Handling ---
+                            } elseif ($result.Status -eq 'Skipped') {
+                                $outputLine += " - Skipped (BreakOnError)"
+                            }
+                            # IMPORTANT: No need for the SkippedCondition elseif here anymore,
+                            # because it's handled by $script:printConditionManually being true.
+                        }
+                         # --- 4. Printing ---
+                         if ($script:printConditionManually) {
+                            # Print base line (Icon, Index, Duration, Cmd)
+                            Write-Host $outputLine -NoNewline
+                            # Print condition part: " | C=X [ script ]"
+                            Write-Host " | " -NoNewline
+                            Write-Host $conditionOutputInfo.StatusText -ForegroundColor $conditionOutputInfo.Color -NoNewline
+                            # Print condition script itself in brackets, default color (or choose Gray)
+                            Write-Host " [ $($conditionOutputInfo.Script) ]" -NoNewline
+                            # Append reason if eval failed
+                            if ($null -ne $conditionOutputInfo.Reason) {
+                                Write-Host " (Error: $($conditionOutputInfo.Reason))" -ForegroundColor Yellow -NoNewline
+                            }
+                            # Terminate line
+                            Write-Host ""
+                        } else {
+                            # Default behavior: Print the fully constructed $outputLine for results without conditions
+                            Write-Host $outputLine
+                        }
+                    } # End foreach ($result in $resultsForThisIteration)
                  } # End foreach iterGroup
              } # End foreach reportListName
         } else { Write-Host " (No command lists/variables were processed or generated reportable results)" }
         Write-Host "-----------------------------" -ForegroundColor Cyan
+    }
         #endregion
     }
     'set' { 
