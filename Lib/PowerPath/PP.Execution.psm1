@@ -537,9 +537,9 @@ function Set-PowerPathGlobalVariableFromLoader {
 }
 # --- Load Commands ---
 Write-Verbose "Loading PowerPath Commands from '$Global:PowerPath_CommandDataDir'..." # Added directory path to message
-$commandCsvFiles = Get-ChildItem -Path $Global:PowerPath_CommandDataDir -Filter "pp_commands*.csv" -File -ErrorAction SilentlyContinue | Sort-Object Name # Added -File parameter
+$commandCsvFiles = Get-ChildItem -Path $Global:PowerPath_CommandDataDir -Filter "pp_*.csv" -File -ErrorAction SilentlyContinue | Sort-Object Name # Added -File parameter
 if ($null -eq $commandCsvFiles -or $commandCsvFiles.Count -eq 0) { # Check Count explicitly
-    Write-Verbose "No PowerPath command files found matching 'pp_commands*.csv' in '$Global:PowerPath_CommandDataDir'."
+    Write-Verbose "No PowerPath command files found matching 'pp_*.csv' in '$Global:PowerPath_CommandDataDir'."
 } else {
     Write-Verbose "Found $($commandCsvFiles.Count) command file(s)."
     foreach ($commandCsvFile in $commandCsvFiles) {
@@ -563,21 +563,15 @@ if ($null -eq $commandCsvFiles -or $commandCsvFiles.Count -eq 0) { # Check Count
                         # Call the new function to set the command variable
                         Set-PowerPathGlobalCommandVariableFromLoader -VarName $cmdName -CommandContent $cmdContent -SourceFile $commandCsvFile.Name
                     } else {
-                        # --- FIX START ---
                         # Corrected variable interpolation and removed HTML tags
                         Write-Warning "Skipping row $($rowCount) in '$($commandCsvFile.Name)': Missing or empty 'CustomName' or 'CommandScript' column."
-                        # --- FIX END ---
                     }
                 }
-                # --- FIX START ---
                 # Corrected variable interpolation and removed HTML tags/extra characters
                 Write-Verbose "Processed $($rowCount) row(s) from '$($commandCsvFile.Name)'."
-                # --- FIX END ---
             } else {
-                # --- FIX START ---
                 # Corrected variable interpolation
                 Write-Verbose "No data rows found in '$($commandCsvFile.Name)'."
-                # --- FIX END ---
             }
         } catch {
             # Error message seems fine, just ensuring context
