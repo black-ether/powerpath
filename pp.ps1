@@ -16,6 +16,7 @@
   See the License for the specific language governing permissions and
   limitations under the License.
 #>
+#T1|0.1 Parameter Definition
 [CmdletBinding(DefaultParameterSetName = 'Default')]
 param(
     # --- Command Parameter ---
@@ -31,7 +32,7 @@ param(
     [ValidateSet('Add', 'List', 'Remove', 'Rename','Run','Set', 'Help', 'ls', IgnoreCase = $true)]
     [string]$Command,
 
-    # --- Path Parameter ---
+    # --- Add/Set Command ---
     [Parameter(Mandatory = $false, Position = 1, ParameterSetName = 'AddDefault')]
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'AddWithName')][Alias('p')]
     [string]$Path = $PWD.Path,
@@ -40,7 +41,6 @@ param(
     [Parameter(Mandatory = $true, Position = 2, ParameterSetName = 'AddWithName')]
     [Parameter(Mandatory = $true, ParameterSetName = 'AddCommand')] [Alias("N")][string]$Name,
 
-    # --- Group Parameter ---
     [Parameter(Mandatory = $true, ParameterSetName = 'AddCommand')][Alias('c')][scriptblock]$CommandScript,
 
     [Parameter(Mandatory = $false, ParameterSetName = 'AddCommand')]
@@ -48,218 +48,176 @@ param(
     [Parameter(Mandatory = $false, ParameterSetName = 'AddWithName')]
     [Parameter(Mandatory = $false, ParameterSetName = 'Set')][Alias('g')][string]$Group,
 
-    # --- Parameters for specific command actions ---
-    # Ensure ParameterSetName matches the $Command values used above
+    # --- Rename/Remove Command ---
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Remove')]
     [Parameter(Mandatory = $true, Position = 1, ParameterSetName = 'Rename')][int]$Index,
     [Parameter(Mandatory = $true, Position = 2, ParameterSetName = 'Rename')][string]$NewName,
+
+    # --- List Command ---
     [Parameter(Mandatory = $false, ParameterSetName = 'List')][Alias('a')][switch]$All,
     [Parameter(Mandatory = $false, ParameterSetName = 'List')][Alias('lc')][switch]$ListCommands,
     [Parameter(Mandatory = $false, ParameterSetName = 'List')][Alias('cg')][string]$CommandGroupFilter,
     [Parameter(Mandatory = $false, ParameterSetName = 'List')][ValidateSet(1, 2, 3)][int]$ColorMode,
 
-     # --- GroupName Parameter (for Run command) ---
+     # --- Run Command ---
      [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')][ValidateNotNullOrEmpty()][Alias('cmd')]
      [string[]]$CmdListName, 
 
-     # --- BreakOnError Switch (for Run command) ---
      [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')][Alias('b')][switch]$BreakOnError,
      [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')][Alias('pll')][switch]$Parallel,
      [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')][Alias('gva')][switch]$GlobalVariableAccess,
      [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')][Alias('i')][int]$RunTimeIteration,
      [Parameter(Mandatory = $true, ParameterSetName = 'Set')][AllowEmptyString()][Alias('when')][string]$Condition,
 
-    # --- Help Switch Parameter ---
+    # --- Help Command ---
     [Parameter(Mandatory = $true, ParameterSetName = 'HelpSwitch')][Alias('h')][switch]$Help,
 
     # --- Remaining Arguments ---
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$RemainingArgs
 )
+
 Write-Debug "DEBUG Post-Param: Set=[$($PSCmdlet.ParameterSetName)]"
 Write-Debug "DEBUG Post-Param: Name Bound?=[$($PSBoundParameters.ContainsKey('Name'))], Value=[$Name]"
-Write-Debug "DEBUG Post-Param: CommandScript Bound?=[$($PSBoundParameters.ContainsKey('CommandScript'))], IsNull?=[$($CommandScript -eq $null)]"
+Write-Debug "DEBUG Post-Param: CommandScript Bound?=[$($PSBoundParameters.ContainsKey('CommandScript'))], IsNull?=[$($null -eq $CommandScript)]"
 
-#region ONE. Script Setup and Initialization (Ingress)
+#region T1|0.2 Initial Setup
 
-    #region (A) Load Configuration (Setup)
-    # 1. Load global variables and initialize script state.
-    . (Join-Path -Path $PSScriptRoot -ChildPath 'pp_globals.ps1')
-    $script:StopPPRun = $false
+#1. Import required modules
+$helpModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\help'
+$helpModulePath = Join-Path -Path $helpModuleDir -ChildPath 'PP.Help.psm1'
+$executionModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\PowerPath'
+$executionModulePath = Join-Path -Path $executionModuleDir -ChildPath 'PP.Execution.psm1'
+Import-Module -Name $helpModulePath -Force -ErrorAction Continue
+Import-Module -Name $executionModulePath -Force -Scope Global -ErrorAction Stop
 
-    # 2. Define configuration file name and default configuration object.
-    $configFileName = "pp_settings.json"
-    $defaultConfig = [PSCustomObject]@{
-        ColorMode    = 1
-        DisplaySize  = $true
-        DisplayPath  = $true
-        SimpleColors = [PSCustomObject]@{ EvenRow = '30;106'; OddRow = '7;30;46' }
-        AdvancedColors = [PSCustomObject]@{
-            EvenRow = [PSCustomObject]@{ Index = '1;41'; Name = '30;1;43'; Size = '44;90'; Path = '44;90' }
-            OddRow  = [PSCustomObject]@{ Index = '1;101'; Name = '30;1;103'; Size = '90;104'; Path = '90;104' }
-        }
+#2. Initialize global and script variables
+. (Join-Path -Path $PSScriptRoot -ChildPath 'pp_globals.ps1')
+$global:powerpathMappings = Get-PowerPathMappings
+$script:StopPPRun = $false
+
+#endregion
+
+#region T1|0.3 Configuration
+
+#0.1| Set Configuration Variables
+$configFileName = "pp_settings.json"
+$scriptConfPath = Join-Path -Path $PSScriptRoot -ChildPath ".config"
+$scriptConfPath = Join-Path -Path $scriptConfPath -ChildPath $configFileName
+$currentDirConfPath = Join-Path -Path $PWD -ChildPath ".config"
+$currentDirConfPath = Join-Path -Path $currentDirConfPath -ChildPath $configFileName
+$powerpathConfig = $null
+
+#0.2 Check for Configuration File |(Validation)
+$configFilePath = if (Test-Path $scriptConfPath) {
+    $scriptConfPath
+} elseif (Test-Path $currentDirConfPath) {
+    $currentDirConfPath
+} else {
+    Write-Warning "Configuration file '$configFileName' not found in script dir or current dir .config subfolder."
+    $null
+}
+#Prepare Default Configuration Object |(Setup)#Config
+$defaultConfig = [PSCustomObject]@{
+    ColorMode    = 1
+    DisplaySize  = $true
+    DisplayPath  = $true
+    SimpleColors = [PSCustomObject]@{ EvenRow = '30;106'; OddRow = '7;30;46' }
+    AdvancedColors = [PSCustomObject]@{
+        EvenRow = [PSCustomObject]@{ Index = '1;41'; Name = '30;1;43'; Size = '44;90'; Path = '44;90' }
+        OddRow  = [PSCustomObject]@{ Index = '1;101'; Name = '30;1;103'; Size = '90;104'; Path = '90;104' }
     }
-
-    # 3. Construct potential configuration file paths (script dir .config, current dir .config).
-    $scriptConfPath = Join-Path -Path $PSScriptRoot -ChildPath ".config"
-    $scriptConfPath = Join-Path -Path $scriptConfPath -ChildPath $configFileName
-    $currentDirConfPath = Join-Path -Path $PWD -ChildPath ".config"
-    $currentDirConfPath = Join-Path -Path $currentDirConfPath -ChildPath $configFileName
-
-    # 4. Determine the active configuration file path by checking potential locations.
-    $configFilePath = if (Test-Path $scriptConfPath) {
-        $scriptConfPath
-    } elseif (Test-Path $currentDirConfPath) {
-        $currentDirConfPath
-    } else {
-        Write-Warning "Configuration file '$configFileName' not found in script dir or current dir .config subfolder."
-        $null
-    }
-
-    # 5. Initialize configuration variable.
-    $powerpathConfig = $null
-
-    # 6. Load configuration from file if found, otherwise use defaults.
-    if ($configFilePath -and (Test-Path $configFilePath)) {
-        try {
-            $powerpathConfig = Get-Content -Raw -Path $configFilePath | ConvertFrom-Json -ErrorAction Stop
-            Write-Debug "Loaded configuration from: $configFilePath"
-
-            # 7. Validate loaded config: ensure required display properties exist, adding defaults if missing.
-            if (-not $powerpathConfig.PSObject.Properties.Name.Contains('DisplaySize')) {
-                Write-Verbose "Configuration file '$configFilePath' is missing 'DisplaySize'. Using default $($defaultConfig.DisplaySize)."
-                $powerpathConfig | Add-Member -MemberType NoteProperty -Name 'DisplaySize' -Value $defaultConfig.DisplaySize
-            }
-            if (-not $powerpathConfig.PSObject.Properties.Name.Contains('DisplayPath')) {
-                Write-Verbose "Configuration file '$configFilePath' is missing 'DisplayPath'. Using default $($defaultConfig.DisplayPath)."
-                $powerpathConfig | Add-Member -MemberType NoteProperty -Name 'DisplayPath' -Value $defaultConfig.DisplayPath
-            }
-
-        } catch {
-            # 8. Handle config file load/parse errors: report and fall back to default config.
-            Write-Warning "Error reading or parsing configuration file '$configFilePath': $_. Using default configuration."
-            $powerpathConfig = $defaultConfig
+}
+#0.3| Set Configuration
+if ($configFilePath -and (Test-Path $configFilePath)) {
+    try {
+        #4.1 Set Configuration from file
+        $powerpathConfig = Get-Content -Raw -Path $configFilePath | ConvertFrom-Json -ErrorAction Stop #(#Config)
+        Write-Debug "Loaded configuration from: $configFilePath"
+        #4.1 Handle Missing Properties (#ErrorHandling)
+        if (-not $powerpathConfig.PSObject.Properties.Name.Contains('DisplaySize')) {
+            Write-Verbose "Configuration file '$configFilePath' is missing 'DisplaySize'. Using default $($defaultConfig.DisplaySize)."
+            $powerpathConfig | Add-Member -MemberType NoteProperty -Name 'DisplaySize' -Value $defaultConfig.DisplaySize
         }
-    } else {
-        # 9. Handle config file not found: report and use default config.
-         Write-Verbose "Configuration file not found or specified path invalid. Using default configuration values."
+        if (-not $powerpathConfig.PSObject.Properties.Name.Contains('DisplayPath')) {
+            Write-Verbose "Configuration file '$configFilePath' is missing 'DisplayPath'. Using default $($defaultConfig.DisplayPath)."
+            $powerpathConfig | Add-Member -MemberType NoteProperty -Name 'DisplayPath' -Value $defaultConfig.DisplayPath
+        }
+        #4.2 Fallback to Default Configuration @Fallback
+    } catch {
+        Write-Warning "Error reading or parsing configuration file '$configFilePath': $_. Using default configuration."
         $powerpathConfig = $defaultConfig
     }
-    #endregion (A) Load Configuration
+}
+#endregion [T1|0.3]
 
-    #region (B) Import Core Modules (Setup)
-    # 1. Define paths for required modules (Help, Execution).
-    $helpModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\help'
-    $helpModulePath = Join-Path -Path $helpModuleDir -ChildPath 'PP.Help.psm1'
-    $executionModuleDir = Join-Path -Path $PSScriptRoot -ChildPath 'Lib\PowerPath'
-    $executionModulePath = Join-Path -Path $executionModuleDir -ChildPath 'PP.Execution.psm1'
-
-    # 2. Import modules with specified scopes and error handling.
-    Import-Module -Name $helpModulePath -Force -ErrorAction Continue
-    Import-Module -Name $executionModulePath -Force -Scope Global -ErrorAction Stop
-    #endregion (B) Import Core Modules
-
-    #region (C) Initial Parameter Handling (Validation)
-    # 1. Handle explicit help request (`-Help` parameter set) and exit.
-    if ($PSCmdlet.ParameterSetName -eq 'HelpSwitch') {
-        if ($RemainingArgs -and $RemainingArgs[0] -eq 'web') {
-            Start-Process 'https://github.com/black-ether'
-            exit
-        } else {
-           Show-Help
-            exit
-        }
-    }
-
-    # 2. Handle default action (no command provided) and exit.
-    if ($PSCmdlet.ParameterSetName -eq 'Default' -and -not $PSBoundParameters.ContainsKey('Command')) {
-        Show-MinimalHelp
+#region T1|1 Parameter Handling
+if ($PSCmdlet.ParameterSetName -eq 'HelpSwitch') {
+    if ($RemainingArgs -and $RemainingArgs[0] -eq 'web') {
+        Start-Process 'https://github.com/black-ether'
+        exit
+    } else {
+        Show-Help
         exit
     }
-
-    # 3. Normalize 'ls' command alias to 'List' if used.
-    if ($PSBoundParameters.ContainsKey('Command') -and $Command -eq 'ls') {
-        $Command = 'List'
-    }
-    #endregion (C) Initial Parameter Handling
-
-    #region (D) Initialize Global State and Directories (Setup)
-    # 1. Load PowerPath mappings into global variable.
-    $global:powerpathMappings = Get-PowerPathMappings
-
-    # 2. Initialize global size cache if it doesn't exist in the session.
-    if (-not (Test-Path variable:global:PowerPathSizeCache)) {
-        Write-Debug "Initializing GLOBAL PowerPathSizeCache for the first time in this session."
-        $global:PowerPathSizeCache = @{}
-    }
-
-    # 3. Ensure command data directory exists before Add operations; create if needed.
-    if ($Command -eq 'Add' -and $PSCmdlet.ParameterSetName -eq 'AddCommand') {
-        if (-not (Test-Path $Global:PowerPath_CommandDataDir)) {
-            try {
-                Write-Verbose "Creating data directory: $Global:PowerPath_CommandDataDir"
-                New-Item -Path $Global:PowerPath_CommandDataDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
-            } catch {
-                Write-Error "Failed create directory '$Global:PowerPath_CommandDataDir'. Error: $($_.Exception.Message)"
-                exit 1 # Stop if we can't create the needed directory
-            }
+}
+if ($PSCmdlet.ParameterSetName -eq 'Default' -and -not $PSBoundParameters.ContainsKey('Command')) {
+    Show-MinimalHelp
+    exit
+}
+if ($PSBoundParameters.ContainsKey('Command') -and $Command -eq 'ls') {
+    $Command = 'List'
+}
+if (-not (Test-Path variable:global:PowerPathSizeCache)) {
+    Write-Verbose "Initializing GLOBAL PowerPathSizeCache for the first time in this session."
+    $global:PowerPathSizeCache = @{}
+}
+if ($Command -eq 'Add' -and $PSCmdlet.ParameterSetName -eq 'AddCommand') {
+    if (-not (Test-Path $Global:PowerPath_CommandDataDir)) {
+        try {
+            Write-Verbose "Creating data directory: $Global:PowerPath_CommandDataDir"
+            New-Item -Path $Global:PowerPath_CommandDataDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        } catch {
+            Write-Error "Failed create directory '$Global:PowerPath_CommandDataDir'. Error: $($_.Exception.Message)"
+            exit 1 
         }
     }
+}
+if (($Command -in 'add', 'remove', 'rename') -and (-not ($env:PP_IS_NESTED_RUN -eq 'true'))) {
+    Write-Verbose "Updating loader script for $Command"
+    Update-PowerPathLoaderScript -StorageDirParam $Global:PowerPath_StorageDir -LoaderScriptPathParam $Global:PowerPath_LoaderScriptPath
+}
+#endregion
 
-    # 4. Update the PowerPath loader script for relevant commands if not in a nested run.
-    if (($Command -in 'add', 'remove', 'rename') -and (-not ($env:PP_IS_NESTED_RUN -eq 'true'))) {
-        Write-Debug "DEBUG: Calling global:Update-PowerPathLoaderScript (Top Level)"
-        Update-PowerPathLoaderScript -StorageDirParam $Global:PowerPath_StorageDir -LoaderScriptPathParam $Global:PowerPath_LoaderScriptPath
-    }
-    #endregion (D) Initialize Global State and Directories
-
-#endregion ONE
-
-#region TWO. Main Command Processing (Processing)
+#T1|2 Main Command Processing
 switch ($Command.ToLower()) {
     'add' {
-        #region A. ADD COMMAND
         Write-Debug "DEBUG: Add command detected. Set: $($PSCmdlet.ParameterSetName)"
         Write-Debug "DEBUG Enter-Add-Block: Set=[$($PSCmdlet.ParameterSetName)]"
-        Write-Debug "DEBUG Enter-Add-Block: Name IsNull?=[$($Name -eq $null)], Value=[$Name]"
-        Write-Debug "DEBUG Enter-Add-Block: CommandScript IsNull?=[$($CommandScript -eq $null)]"
-        # 1. Initialize variables potentially used across 'add' modes.
+        Write-Debug "DEBUG Enter-Add-Block: Name IsNull?=[$($null -eq $Name)], Value=[$Name]"
+        Write-Debug "DEBUG Enter-Add-Block: CommandScript IsNull?=[$($null -eq $CommandScript)]"
+        #region [T2|A. ADD COMMAND]
+
         $resolvedPathToAdd = $null
         $customNameToStore = ''
         $isReinterpretingPathAsName = $false
-
-        #region Aa: Add Script Block Command (via -Name/-CommandScript) (Execution)
+        #region T2(-H1Aa(- Command Logic
         if ($PSCmdlet.ParameterSetName -eq 'AddCommand') {
-
-            #region (a1) Assign Parameters (Setup)
-            # 1. Get command name and script block from parameters.
-            Write-Debug "DEBUG Enter-If-AddCommand: Name IsNull?=[$($Name -eq $null)], Value=[$Name]"
-            Write-Debug "DEBUG Enter-If-AddCommand: CommandScript IsNull?=[$($CommandScript -eq $null)]"
+            #0-) Initialize variables
             $commandVarName = $Name
             $commandScriptBlock = $CommandScript
-            #endregion (a1) Assign Parameters (Setup)
-
-            #region (b1) Create Global Command Variable (Execution)
-            # 1. Attempt to create the global variable defined by the parameters.
+            #a-) Create Global Command Variable |(Execution)
             try {
-                Write-Debug "Add-Try: Setting variable '$commandVarName'"
-                if ($null -ne $commandScriptBlock) {
-                    Write-Debug "commandScriptBlock type: $($commandScriptBlock.GetType().Name)"
-                } else {
-                    Write-Error "commandScriptBlock is NULL"
-                }
+                Write-Debug "DEBUG Add-Try: Attempting Set-Variable with Name='$commandVarName'"
+                if ($null -ne $commandScriptBlock ) { Write-Debug "DEBUG Add-Try: commandScriptBlock type = $($commandScriptBlock.GetType().Name)" } else { Write-Error "commandScriptBlock is NULL before Set-Variable!"}
                 Set-Variable -Name $commandVarName -Value $commandScriptBlock -Scope Global -Force -Option AllScope -Description 'PowerPathCommandVar' -ErrorAction Stop
                 Write-Host "Successfully created global variable '$commandVarName'."
-            # 2. Handle failures during global variable creation.
             } catch {
                 Write-Error "Failed to create global variable '$commandVarName'. Error: $($_.Exception.Message)"
-                break
+                break 
             }
-            #endregion (b1) Create Global Command Variable (Execution)
-
-            #region (c1) Save Command Script Definition to File (Execution)
-            # 1. Try saving the command script details to the appropriate CSV file.
+            #b| Save Command Script Definition to File
             try {
-                # 1.1 Determine target command file path (Setup).
+                #1| Determine target command file path
                 $targetCommandFile = $null
                 $groupNameForMsg = $null
                 if ($PSBoundParameters.ContainsKey('Group')) {
@@ -270,26 +228,28 @@ switch ($Command.ToLower()) {
                 }
                 Write-Debug "Target command file: $targetCommandFile"
 
-                # 1.2 Prepare command record object (Setup).
+                #2| Prepare command record object (Index starts at 0 temporarily)
                 $commandContentString = $commandScriptBlock.ToString()
                 $commandRecord = [PSCustomObject]@{
-                    Index           = 0 # Index is informational here, actual index based on file state
+                    Index           = 0
                     CommandScript   = $commandContentString
                     CustomName      = $commandVarName
                 }
 
-                # 1.3 Write record to CSV (handle new vs existing file) (Execution).
+                #3| Write record to CSV
                 $fileExists = Test-Path $targetCommandFile
+                $wasOverwrite = $false # Moved initialization outside try/catch
+
                 if (-not $fileExists) {
-                    # Create new file if it doesn't exist
+                    #3.1| Create new file if it doesn't exist
                     Write-Verbose "Command file '$targetCommandFile' not found, creating with headers."
+                    $commandRecord.Index = 1
                     if (-not (Test-Path $Global:PowerPath_CommandDataDir)) { New-Item -Path $Global:PowerPath_CommandDataDir -ItemType Directory -Force | Out-Null }
                     @($commandRecord) | Export-Csv -Path $targetCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
-                    $wasOverwrite = $false
+
                 } else {
-                    # Append or overwrite if file exists
+                    #3.1| Read existing data
                     Write-Verbose "Command file '$targetCommandFile' exists. Checking for existing command '$($commandRecord.CustomName)'..."
-                    $wasOverwrite = $false
                     try {
                         $existingData = Import-Csv -Path $targetCommandFile -ErrorAction Stop
                         $foundIndex = -1
@@ -299,25 +259,41 @@ switch ($Command.ToLower()) {
                                 break
                             }
                         }
-
-                        if ($foundIndex -ge 0) { # Overwrite existing
-                            Write-Verbose "Found existing command '$($commandRecord.CustomName)' at index $foundIndex. Overwriting."
+                        #3.2 Overwrite existing
+                        if ($foundIndex -ge 0) {
+                            Write-Verbose "Found existing command '$($commandRecord.CustomName)' at array index $foundIndex. Overwriting."
+                            $originalIndex = if ($existingData[$foundIndex].PSObject.Properties.Name -contains 'Index') { $existingData[$foundIndex].Index } else { 0 } # Default to 0 if somehow missing
                             $existingData[$foundIndex].CommandScript = $commandRecord.CommandScript
+                            if ($existingData[$foundIndex].PSObject.Properties.Name -contains 'Index') {
+                                $existingData[$foundIndex].Index = $originalIndex
+                            } else {
+                                $existingData[$foundIndex] | Add-Member -MemberType NoteProperty -Name 'Index' -Value $originalIndex -Force
+                            }
                             $existingData | Export-Csv -Path $targetCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
-                            $wasOverwrite = $true
-                        } else { # Append new
-                            Write-Verbose "Command '$($commandRecord.CustomName)' not found. Appending."
-                            $commandRecord | Export-Csv -Path $targetCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Append -Force -ErrorAction Stop
-                            $wasOverwrite = $false
+                            $wasOverwrite = $true # Set flag here
                         }
-                    # Handle errors during read/write on existing file
-                    } catch {
-                        Write-Error "Failed to read or update command file '$targetCommandFile' when checking for duplicates. Error: $($_.Exception.Message)"
-                        throw $_ # Re-throw to outer catch
+                        #3.3 Append new
+                        else {
+                            Write-Verbose "Command '$($commandRecord.CustomName)' not found. Appending."
+                            $maxIndex = 0
+                            foreach ($item in $existingData) {
+                                if ($item.PSObject.Properties.Name -contains 'Index' -and $item.Index -match '^\d+$') {
+                                    $currentIndex = [int]$item.Index
+                                    if ($currentIndex -gt $maxIndex) { $maxIndex = $currentIndex }
+                                }
+                            }
+                            $newIndex = $maxIndex + 1
+                            $commandRecord.Index = $newIndex
+                            $commandRecord | Export-Csv -Path $targetCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Append -Force -ErrorAction Stop
+                        }
                     }
-                }
-
-                # 1.4 Report save result (masking path) (Egress).
+                    #3.e (#ErrorHandling)
+                    catch {
+                        Write-Error "Failed to read or update command file '$targetCommandFile' when checking for duplicates. Error: $($_.Exception.Message)"
+                        throw $_
+                    }
+                } # End if/else fileExists
+                #4| Report save result (masking path)
                 $groupMsg = if ($groupNameForMsg) { " to group '$groupNameForMsg'" } else { "" }
                 $userHome = ''
                 try { $userHome = [Environment]::GetFolderPath('UserProfile') } catch {}
@@ -327,16 +303,10 @@ switch ($Command.ToLower()) {
                 }
                 $actionVerb = if ($wasOverwrite) { "Overwritten" } else { "Saved" }
                 Write-Host "Command '$commandVarName' $actionVerb$groupMsg (File: '$maskedFile')."
-
-            # 1.5 Handle potential errors during the overall file save process (Error Handling).
             } catch {
                 Write-Error "Failed to save command '$commandVarName' to file '$targetCommandFile'. Error: $($_.Exception.Message)"
-                # Do not break here, as the global variable might still have been created
             }
-            #endregion (c1) Save Command Script Definition to File (Execution)
-
-        #endregion (A1) Mode: Add Script Block Command (via -Name/-CommandScript) (Execution)
-
+        #endregion
         #region Ab: Add Path Mapping (via -Path and optionally -Name/-Group) (Execution)
         } elseif ($PSCmdlet.ParameterSetName -eq 'Default' -or $PSCmdlet.ParameterSetName -eq 'AddDefault' -or $PSCmdlet.ParameterSetName -eq 'AddWithName') {
 
@@ -514,7 +484,7 @@ switch ($Command.ToLower()) {
             }
             #endregion (f1) Handle Existing Path Mapping (if existing) (Execution/Validation)
 
-        #endregion (A2) Mode: Add Path Mapping (via -Path and optionally -Name/-Group) (Execution)
+        #endregion ADD CASE
 
         # Mode: Handle Unrecognized Parameter Set (Error Handling)
         } else {
@@ -2594,4 +2564,3 @@ switch ($Command.ToLower()) {
         exit 0
     }
 }
-#endregion TWO
