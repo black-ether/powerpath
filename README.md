@@ -10,9 +10,11 @@ Whether you're a developer, sysadmin, or just someone who spends time in the ter
 
 * **⚡ Intuitive Fast Navigation:** Combine listing and changing directories with simple index numbers using `asd`.
 * **📚 Persistent Path Bookmarks:** Save frequently used file or folder paths with `powerpath` and access them instantly via custom `$variable` names — even across sessions.
+* **⚙️ Command & ScriptBlock Workflows:** Store reusable PowerShell commands as named global scriptblocks (`-c { ... }`) organized into logical groups with conditional execution (`-when`).
+* **🔄 Multi-Threaded Batch Runner (`pp run`):** Execute single commands or entire pipelines sequentially or in parallel (`-pll`), with global variable access (`-gva`), fail-fast handling (`-b`), and telemetry.
 * **🌲 Enhanced Tree View:** Explore directory structures with `dsa`, featuring depth control, advanced filtering, size display, and temporary indexed variables (`$1`, `$2`...) for quick command use within a session.
-* **⚙️ Fully Customizable:** - All three tools support color customization to suit your style.
-* **📦 Lightweight & Open Source:** Pure PowerShell scripts — just clone and add them to your profile. Tweak the source code or create your own fork!
+* **🎨 Fully Customizable:** All three tools support ANSI color customization to suit your style.
+* **📦 Lightweight & Zero-Dependency:** Pure PowerShell scripts — just clone and add them to your profile.
 * **🎯 Effortlessly Simple:** Simple commands that enhance, rather than replace, your existing workflow.
 
 ## 🛠️ The Tools
@@ -22,42 +24,44 @@ Whether you're a developer, sysadmin, or just someone who spends time in the ter
  
 2. **`asd` (Auto-Switch Directory - Alternate `ls` & `cd`):** Your new best friend for navigating folders. `asd` lists directory contents with index numbers — just type `asd <index>` to jump into a folder or open a file. It merges listing and navigation into one smooth flow, making the CLI feel like a keyboard-driven file explorer. Supports standard `cd` syntax (`..`, `~`, `\`) and can even navigate/ open files using `powerpath` & `dsa` indices!
 
-3. **`dsa` (Directory Structure Analyzer - A Better Tree Viewer):** A A powerful replacement for the `tree` command. `dsa` visualizes directory structures with features like depth limiting, filtering, sorting, and indexed output (`dsa -i`). These indices generate session-only global variables (`$1`, `$2`, etc.), so you can reference deep paths in commands without typing or copy-pasting.
+3. **`dsa` (Directory Structure Analyzer - A Better Tree Viewer):** A powerful replacement for the `tree` command. `dsa` visualizes directory structures with features like depth limiting, filtering, sorting, and indexed output (`dsa -i`). These indices generate session-only global variables (`$1`, `$2`, etc.), so you can reference deep paths in commands without typing or copy-pasting.
 
+## 📋 Prerequisites
+
+* **PowerShell 7.0+** (Recommended; required for `ForEach-Object -Parallel` support in `pp run -pll`).
+* Windows, Linux, or macOS.
 
 ## 🛠️ Installation & Setup
 
 No complex installation — just a few quick steps!
 
 1.  **Clone or Download:** Get the script files and place the main folder somewhere accessible on your system.
-    ```bash
-    git clone <your-repo-url> C:\path\to\powerpath
-    ```
+```bash
+git clone <your-repo-url> C:\path\to\powerpath
+```
 2.  **Environment Path (Recommended):** Add the directory containing `asd.ps1`, `dsa.ps1`, and `pp.ps1` (e.g., `C:\path\to\powerpath`) to your User or System Environment `Path` variable. This allows you to run the commands from anywhere.
 3.  **PowerShell Profile Setup:** To enable persistent path variables from `powerpath`, _dot-source_ the loader script in your PowerShell profile (`$PROFILE`):
 
-    ```powershell
+```powershell
 # Example line to add to your Microsoft.PowerShell_profile.ps1
-    . C:\path\to\powerpath\pp_loader.ps1
-    ```
+. C:\path\to\powerpath\pp_loader.ps1
+```
 
 4.  **Official PowerPath Aliases (Optional but recommended):** Define shorter aliases in your profile for even quicker access. Here’s an example setup:
 
-    ```powershell
+```powershell
 # --- PowerPath Suite Aliases ---
 function qwe  { pp list }                         # Quick list of default group
 function qwelsa { pp list -a }                      # List all groups
 function qwels { pp list -g ($args -join ' ') }   # List specific group
 function qwea  { pp add -g ($args -join ' ') }    # Add to specific group
 function qwerm { pp remove @args }
-    # Add to specific group
-function qwern { pp rename @args }    # Add to specific group
+function qwern { pp rename @args }
 # --- End PowerPath Suite Aliases ---
 
 # Make sure to source the loader *after* these functions
 . C:\path\to\powerpath\pp_loader.ps1
-
-    ```
+```
 
 This setup will allows you to just type `qwels <groupname>` instead of `pp list -g <groupname>` `qwea <newgroup>` instead of `pp add -g <newgroup>`  well the qwe part seem longer than pp but it's actually much faster to type on the keyboard and easy to reach than pp( which requires right hand) and qwe is in very close to asd and dsa, make the whole tool set in one place on the keyboard. 
 
