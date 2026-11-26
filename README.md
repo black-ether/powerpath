@@ -1,8 +1,10 @@
 # ✨ PowerPath CLI Tools: Better Navigation, Better Bookmarks, Better Trees. ✨
 
-**(Placeholder for Badges: License, Build Status, Version etc.)**
+<p align="center">
+  <img src="assets/powerpath_demo.jpg" alt="PowerPath CLI Tools Overview" width="100%">
+</p>
 
-Tired of typing `cd`, `ls`, and dealing with long, messy paths in the CLI?PowerPath Tools offers a suite of three intuitive scripts (`asd`, `dsa`, `powerpath`) designed to significantly speed up your command-line navigation and path management workflow.
+Tired of typing `cd`, `ls`, and dealing with long, messy paths in the CLI? PowerPath Tools offers a suite of three intuitive scripts (`asd`, `dsa`, `powerpath`) designed to significantly speed up your command-line navigation and path management workflow.
 
 Whether you're a developer, sysadmin, or just someone who spends time in the terminal, these tools provide a faster, more convenient way to interact with your file system.
 
@@ -399,172 +401,111 @@ JSON
 
 ---
 
-### `dsa`: A Better Tree Viewer 🌲 -  Directory Structure Analyzer
+### `dsa`: A Better Tree Viewer 🌲 (Directory Structure Analyzer)
 
-A powerful `tree` alternative with a unique index system, flexible sorting & filtering plus theme customization.
+A powerful `tree` alternative with a unique session indexing system, flexible sorting and filtering, and terminal ANSI theme customization.
 
+#### Unique Session Indexing (`-i`)
+* The `-i` flag displays index numbers `[1]`, `[2]`, ... and assigns temporary, session-only global variables (`$1`, `$2`, ...) to each displayed file or directory.
+* Reference deep files or directories directly in commands without typing or copy-pasting (e.g., `code $3`, `rm $5`).
+* Works seamlessly with `asd [index]` for instant navigation and file opening.
+* Safe against collisions: checks existing global variables before creating, warning and skipping any conflicts.
 
-**Unique Index Label:**
+#### Flags & Options
 
-- The `-i` flag creates temporary, session-only global variables (`$1`, `$2`, etc.).
-- Useful for referencing items with long names during the current session.
-- Supports using `asd [index]` for quick directory changes or file access.
-- These variables are cleared when the PowerShell session ends. (Use `pp add` to save them permanently.)
-- Before creating, it checks for existing global variables to avoid conflicts—if a name is taken, it warns and skips it.
+##### Basic Usage
+| Flag | Description |
+| :--- | :--- |
+| `dsa` | Lists contents of the current directory (depth 0). |
+| `-p <path>` | Runs `dsa` on a specified path instead of the current directory. |
+| `-i` | Displays index numbers and creates session-only variables (`$1`, `$2`...) for quick access. |
+| `-j` | Outputs the directory structure in JSON format. |
 
- **Flags:**
- 
-`Basic Usage`
-	- `dsa`: List contents of the current directory (depth 0).
-	- `dsa -p <path>`: Run `dsa` on a specified path instead of the current directory.
-	- `dsa -i`: Show index numbers and generate temporary, session-only global variables (`$1`, `$2`, ...). Supports using `asd [index]` for quick directory changes or file access.
-	- `dsa -j`: JSON output.
-`Display Options`
-	- `-a`: Display hidden files and folders.
-	- `-l [int]`: Set recursion depth limit (e.g., `-l 2` for current directory + 2 levels deep). Default `0` shows only the current folder.
-	- `-gb <str>`: Group by the root level folders. Currently supports 'dma' (data modified ascending) and 'dmd' (descending). (Corrected syntax for flag argument, improved sentence structure, and added parentheses for clarity)
-`Additional info Display`
-	- `-s`: Display file and folder sizes.
-	- `-sm`: Display LastWriteTime for each file/folder.
-	- `-n`: Show summary statistics at the end.
-	- `-f`: Show file/folder counts per directory.
-`Filtering & Sorting`
-	- `-xf <pattern>`: Exclude files by name using **regex**.
-	- `-xd <pattern>`: Exclude directories by name using **wildcards**.
-	- `-xdr <pattern>`: Exclude directories by name using **regex** (regular expressions).
-	- `-sp <sortArgs>`: Sorting options (comma-separated, no spaces):
-		- `df`: Directory First
-		- `ff`: File First
-		- `s`: Size Ascending
-		- `sd`: Size Descending
-		- `n`: Name Ascending
-		- `nd`: Name Descending
-		- `dm`: Date Modified Ascending
-		- `dmd`: Date Modified Descending
-		- `dc`: Date Created Ascending
-		- `dcd`: Date Created Descending
-		- `la`: Date Accessed Ascending
-		- `lad`: Date Accessed Descending
-		- `fp`: Full Path Ascending
-		- `fpd`: Full Path Descending
-		- `t`: Type (Extension) Ascending
-		- `td`: Type (Extension) Descending
+##### Display Options
+| Flag | Description |
+| :--- | :--- |
+| `-a` | Displays hidden files and folders. |
+| `-l <depth>` | Sets recursion depth limit (e.g., `-l 2` shows current folder + 2 levels deep). Default `0` shows current folder only. |
+| `-d` | Directories only: hides files from the tree view. |
+| `-gb <dma|dmd>` | Groups by root-level folders sorted by date modified ascending (`dma`) or descending (`dmd`). |
 
+##### Information Displays
+| Flag | Description |
+| :--- | :--- |
+| `-s` | Displays file and folder sizes. |
+| `-sm` | Displays `LastWriteTime` timestamps for each file and directory. |
+| `-n` | Displays summary statistics (path, counts, total size) at the end. |
+| `-f` | Displays file and folder counts per directory. |
 
-if you're an advanced user, you can also use `Sort-Object` syntax directly, as shown below:```
+##### Filtering & Sorting
+| Flag | Description |
+| :--- | :--- |
+| `-xf <regex>` | Excludes files by name using **regular expressions** (e.g., `\.log$`, `\.(exe|dll)$`). |
+| `-xd <wildcards>` | Excludes directories by name using **wildcards** (e.g., `*_cache`, `node_modules`). |
+| `-xdr <regex>` | Excludes directories by name using **regular expressions**. |
+| `-sp <sortArgs>` | Comma-separated sort options: `df`/`ff` (directory/file first), `s`/`sd` (size), `n`/`nd` (name), `dm`/`dmd` (date modified), `dc`/`dcd` (date created), `la`/`lad` (date accessed), `fp`/`fpd` (full path), `t`/`td` (extension). |
+
+Advanced users can also pass PowerShell `Sort-Object` hashtables directly:
 ```powershell
 dsa -sp @(@{Expression='PSIsContainer'; Descending=$true}, @{Expression='CalculatedSize'; Descending=$true}, 'Name')
 ```
 
-`Color Customization`
-	-  `dsa -c @('element', "color code")`: Set custom ANSI colors for output elements (e.g., `dsa -c @('files','96') -c @('index','93')`). Supported elements:
-		- `meta`: Path, footer, size/file counts
-		- `group`: Group text when using -gb
-		- `folderM`: Main folders
-		- `folderS`: Sub level folders
-		- `file`: files
-		- `indexN`: Index numbers
-		- `indexB`: Index brackets
-		- `lines`: Connecting lines
-		- `slash`: (true/false) Forward slash next to opened folders
-		- `dsa -reset`: Reset color settings to default.
-- 
+#### Theme & Color Customization
 
-🎨**Color Customization:**
-You can customize the color and style of the tree with ANSI codes either through the `-c` flag or in the configuration file at `\.config\dsa_settings.psd1`.
+Customize colors using ANSI codes either on-the-fly via the `-c` flag or persistently in `.config/dsa_settings.psd1`:
+
 ```powershell
+# Set dim italic gray for path/footer and white-on-blue for indices:
+dsa -c @('meta', '2;3;90') -c @('indexN', '37;44', 'indexB', '37;44')
 
-dsa -c @('meta', '2;3;90')  # Dim, italic gray for path, size, and footer
-
-dsa -c @('indexN', '37;44', 'indexB', '37;44')  # White text on blue background for index numbers and brackets
-
+# Reset colors to default
+dsa -reset
 ```
-For more details, see the **ANSI Color Code** section.
 
-**Configuration:**
-
-Customize persistent display settings and colors in `.config/dsa_settings.psd1`.
+Persistent configuration file (`.config/dsa_settings.psd1`):
 ```psd1
 @{
-    'file' = '[90m'
-    'folderM' = '[1;30;42m'
-    'folderS' = '[92m'
-    'group' = '[1;92m'
-    'indexB' = '[37;44m'
-    'indexN' = '[37;44m'
-    'line' = '[2;90m'
-    'meta' = '[2;90m'
-    'slash' = true
+    'file'    = "`e[90m"
+    'folderM' = "`e[1;30;42m"
+    'folderS' = "`e[92m"
+    'group'   = "`e[1;92m"
+    'indexB'  = "`e[37;44m"
+    'indexN'  = "`e[37;44m"
+    'line'    = "`e[2;90m"
+    'meta'    = "`e[2;90m"
+    'slash'   = $true
 }
+```
 
-```
-**Usage Example:**
-```
+#### Usage Examples
+
+```powershell
 # Basic listing
+dsa
 
-▶ dsa
-	  testtree
-		├── file1.txt
-		├── file2.txt
-		├── folder1
-		└── folder2
+# 1 level deep with index numbers
+dsa -i -l 1
+# Output:
+# ├── [1] file1.txt
+# ├── [2] file2.txt
+# ├── [3] folder1
+# └── [4] data.json
 
-▶ dsa -j > tree.json
+# Navigate into or open files using the generated index with asd:
+asd 4   # Opens data.json
+asd 3   # Changes directory into folder1
+rm $2   # Deletes file2.txt using session variable
 
-▶ dsa -i -l 1
-	testtree
-	├── [1] file1.txt
-	├── [2] file2.txt
-	├── [3] folder1
-	│   ├── [4] sub-fodler1-file1.txt
-	│   ├── [5] sub-folder1
-	│   └── [6] sub-folder2
-	├── [7] folder2
-	└── [8] tree.json
-	
-▶ asd 8 # opens tree.json
-▶ rm $8 # remove tree.json
-▶ asd 5 # change current directory into sub-folder1
+# Show hidden, level 3 depth, show size and summary, exclude log files
+dsa -a -l 3 -s -n -xf '\.log$'
 
+# Exclude git and cache folders, sort files first with size descending
+dsa -a -i -xd .git,*_cache -sp ff,sd
 
-
-    # Show hidden, level 3 depth, only dirs, show size, show summary, exclude txt/exe
-
-    dsa -a -l 3 -d -s -n -e txt,exe
-
-  
-
-    # Show hidden, index items, exclude .git folder and all folders end with _cache, sort by file first size descending
-
-    dsa -a -i -x .git,*_cache -sp ff,sd
-
-  
-
-    # Group by modification date (desc), sort directories first then by name descending
-
-    dsa -gb dmd -sp df,nd
-
-  
-
-    # Set file color to green and index numbers to yellow for this run
-
-    dsa -c @('files', '92') -c @('indexN', '93')
-
-  
-
-    # Reset colors to default
-
-    dsa -r
-
-  
-
-    # Support Advanced  `Sort-Object` syntax :
-
-    dsa -sp @(@{Expression='PSIsContainer'; Descending=`$true}, @{Expression='CalculatedSize'; Descending=`$true}, 'Name')
-
-	# Support Advanced
+# Group by modification date descending, sort directories first
+dsa -gb dmd -sp df,nd
 ```
-`screenshot placeholder`
+
 ### ANSI Color Code
 
 |   |   |   |   |   |   |   |
@@ -606,24 +547,10 @@ PowerPath/
 
 ## 🤝 Contributing & License
 
+Copyright 2025 Black-Ether (JoJo).
 
+Licensed under the **Apache License, Version 2.0** (the "License"); you may not use this file except in compliance with the License. You may obtain a copy of the License at
 
-MIT License
+    http://www.apache.org/licenses/LICENSE-2.0
 
-Copyright (c) 2025 Black-Ether (JoJo)
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-
----
+Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the [LICENSE](LICENSE) file for specific language governing permissions and limitations under the License.
