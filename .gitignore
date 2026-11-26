@@ -1,0 +1,7 @@
+# PowerPath user data and bookmarks
+*.csv
+data/
+
+# Tests and node_modules
+tests/
+node_modules/

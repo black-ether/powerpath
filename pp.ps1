@@ -148,7 +148,7 @@ if ($configFilePath -and (Test-Path $configFilePath)) {
         $powerpathConfig = $defaultConfig
     }
 }
-#endregion [T1|0.3]
+#endregion
 
 #region T1|1 Parameter Handling
 if ($PSCmdlet.ParameterSetName -eq 'HelpSwitch') {
@@ -200,12 +200,12 @@ switch ($Command.ToLower()) {
         $resolvedPathToAdd = $null
         $customNameToStore = ''
         $isReinterpretingPathAsName = $false
-        #region T2(-H1Aa(- Command Logic
+        #region T2-)H1Aa-) Command Adding Logic
         if ($PSCmdlet.ParameterSetName -eq 'AddCommand') {
-            #0-) Initialize variables
+            #0 Initialize variables
             $commandVarName = $Name
             $commandScriptBlock = $CommandScript
-            #a-) Create Global Command Variable |(Execution)
+            #a| Create Global Command Variable |Execution
             try {
                 Write-Debug "DEBUG Add-Try: Attempting Set-Variable with Name='$commandVarName'"
                 if ($null -ne $commandScriptBlock ) { Write-Debug "DEBUG Add-Try: commandScriptBlock type = $($commandScriptBlock.GetType().Name)" } else { Write-Error "commandScriptBlock is NULL before Set-Variable!"}
