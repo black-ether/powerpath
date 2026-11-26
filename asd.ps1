@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Position=0)]
     [string]$Target = "." ,
     [Alias("df")]
@@ -29,11 +29,14 @@ Import-Module "$PSScriptRoot\Lib\ConfigHelper.psm1"
 if (-not $global:ASDPrevDir) { 
     $global:ASDPrevDir = @() 
 }
-if ($null -eq $global:PowerPathLastListedPaths) {
-    $global:PowerPathLastListedPaths = @()
-}
+# if ($null -eq $global:PowerPathLastListedPaths) {
+#     $global:PowerPathLastListedPaths = @()
+# }
 if (-not $global:PSBoundParameters.ContainsKey('LastListSource')) {
     $global:LastListSource = $null # Or 'none', ''
+}
+if ($null -eq $global:LastIndexCount) {
+    $global:LastIndexCount = 0
 }
 
 function Show-AsdHelp {
@@ -196,9 +199,30 @@ if ($Target -match '^\d+$') {
             $global:ASDPrevDir = (@($global:ASDPrevDir | ForEach-Object { $_.ToString() }) + $currentBeforeChange) | Select-Object -Last 4
         }
     } else {  # It's a file
-        Invoke-Item -LiteralPath $mapping.Path
+    Write-Verbose "Attempting to open file: $($mapping.Path)"
+    try {
+        if ($IsWindows) {
+            # Invoke-Item is idiomatic on Windows for opening files/URLs
+            Invoke-Item -LiteralPath $mapping.Path -ErrorAction Stop
+        } elseif ($IsLinux) {
+            # Use xdg-open on Linux
+            Start-Process xdg-open -ArgumentList $mapping.Path -ErrorAction Stop
+        } elseif ($IsMacOS) {
+            # Use open on macOS
+            Start-Process open -ArgumentList $mapping.Path -ErrorAction Stop
+        } else {
+            Write-Warning "Unsupported OS for native file opening. Attempting Invoke-Item as a fallback."
+            Invoke-Item -LiteralPath $mapping.Path -ErrorAction SilentlyContinue # Try but don't stop script if it fails
+        }
+        # Exit successfully after attempting to launch the file opener
         exit 0
+
+    } catch {
+        # Catch errors from Invoke-Item or Start-Process
+        Write-Error "Failed to open file '$($mapping.Path)' using the default application. Error: $($_.Exception.Message)"
+        exit 1 # Exit with error if opening fails
     }
+}
     
 }
 
@@ -246,9 +270,31 @@ if ($targetPath) {
     }
 
     # Update the SINGLE global cache and set the SOURCE <--- MODIFIED SECTION
+    # Clean up leftover stale index variables from previous runs
+    $prevCount = 0
+    if ($global:LastIndexCount) { $prevCount = [math]::Max($prevCount, [int]$global:LastIndexCount) }
+    if ($global:LastListedPaths) { $prevCount = [math]::Max($prevCount, [int]$global:LastListedPaths.Count) }
+
+    if ($prevCount -gt $itemsToDisplay.Count) {
+        for ($i = ($itemsToDisplay.Count + 1); $i -le $prevCount; $i++) {
+            $v = Get-Variable -Name $i -Scope Global -ErrorAction SilentlyContinue
+            if ($v -and $v.Description -eq 'DSAVariable') {
+                Remove-Variable -Name $i -Scope Global -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    $global:LastIndexCount = $itemsToDisplay.Count
+
     $indexCounter = 0
     $global:LastListedPaths = $itemsToDisplay | ForEach-Object {
         $indexCounter++
+
+        # Expose displayed index as global variable ($1, $2, ...) matching dsa convention
+        $existingVar = Get-Variable -Name $indexCounter -Scope Global -ErrorAction SilentlyContinue
+        if ($null -eq $existingVar -or $existingVar.Description -eq 'DSAVariable') {
+            Set-Variable -Name $indexCounter -Value $_.FullName -Scope Global -Force -Description 'DSAVariable'
+        }
+
         [PSCustomObject]@{
             Index        = $indexCounter
             Path         = $_.FullName

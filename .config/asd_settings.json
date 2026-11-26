@@ -1,10 +1,10 @@
 {
   "display": {
-    "files": 0,
+    "files": 1,
     "directories": 1,
     "layoutMode": "fixed",
     "fixedColumns": 4,
-    "showBorder": true,
+    "showBorder": false,
     "showpath": true,
     "showsize": true,
     "counter": true,
