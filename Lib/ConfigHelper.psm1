@@ -14,7 +14,10 @@ function Get-ASDConfiguration {
         [int]$DisplayFilesParam = -1, # Use -1 to indicate "not specified"
 
         [Parameter()]
-        [int]$DisplayDirsParam = -1  # Use -1 to indicate "not specified"
+        [int]$DisplayDirsParam = -1,  # Use -1 to indicate "not specified"
+
+        [Parameter()]
+        [int]$DisplaySizeParam = -1  # Use -1 to indicate "not specified"
     )
 
     # --- Logic moved from asd.ps1 ---
@@ -95,6 +98,13 @@ function Get-ASDConfiguration {
      if ($DisplayDirsParam -in 0,1) {
         if ($config.display.directories -ne $DisplayDirsParam) {
             $config.display.directories = $DisplayDirsParam
+            $needsSave = $true
+           }
+    }
+     if ($DisplaySizeParam -in 0,1) {
+        $sizeBool = [bool]$DisplaySizeParam
+        if ($config.display.showsize -ne $sizeBool) {
+            $config.display.showsize = $sizeBool
             $needsSave = $true
            }
     }

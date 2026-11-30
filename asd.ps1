@@ -5,6 +5,8 @@
     [int]$DisplayFiles = -1,
     [Alias("dd")]
     [int]$DisplayDirectories = -1,
+    [Alias("ds")]
+    [int]$DisplaySize = -1,
     [Alias("a")]
     [switch]$ShowAll,
     [Parameter(HelpMessage = "Sort items by: n(name), dm (date modified), dc (date created), s (size), t (file type).")]
@@ -72,6 +74,7 @@ $b[${h1}FLAGS:$e
     $b[${cmd}-a$e                     Show all (including hidden)
     $b[${cmd}-df <0|1>$e              Toggle file display (0 = hide, 1 = show)
     $b[${cmd}-dd <0|1>$e              Toggle directory display (0 = hide, 1 = show)
+    $b[${cmd}-ds <0|1>$e              Toggle size calculation/display (0 = off, 1 = on)
     $b[${cmd}-sort <mode>$e           Sort output. Keys: 
 
                             - s: Size
@@ -124,7 +127,8 @@ $defaultConfig = [PSCustomObject]@{
 $configResult = Get-ASDConfiguration -ScriptRoot $PSScriptRoot `
                                       -DefaultConfig $defaultConfig `
                                       -DisplayFilesParam $DisplayFiles `
-                                      -DisplayDirsParam $DisplayDirectories
+                                      -DisplayDirsParam $DisplayDirectories `
+                                      -DisplaySizeParam $DisplaySize
 
 # Extract the final config object to use
 $config = $configResult.EffectiveConfig
@@ -258,7 +262,8 @@ if ($targetPath) {
     $directoryData = Get-DirectoryContents -LiteralPath $targetPath `
                                            -Configuration $config `
                                            -SortBy $Sort `
-                                           -ShowAll:$ShowAll
+                                           -ShowAll:$ShowAll `
+                                           -IncludeSize ([bool]$config.display.showsize)
 
     $itemsToDisplay = @($directoryData.ItemsToDisplay)
     $totalFiles = $directoryData.TotalFiles

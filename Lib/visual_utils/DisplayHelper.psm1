@@ -36,7 +36,10 @@ function Get-DirectoryContents {
         [string]$SortBy = "dmd",
 
         [Parameter(Mandatory=$false)]
-        [switch]$ShowAll
+        [switch]$ShowAll,
+
+        [Parameter(Mandatory=$false)]
+        [bool]$IncludeSize = $true # When false, size calculation is skipped entirely (size sort falls back to name sort)
 
     )
 
@@ -114,6 +117,12 @@ function Get-DirectoryContents {
                 $sortIsFullyDefined = $true
             }
             's' { # Size Descending
+                if (-not $IncludeSize) {
+                    Write-Warning "Size calculation is disabled (showsize off). Falling back to name sort."
+                    $primarySortCriterion = "Name"
+                    $sortDescending = $false
+                    break
+                }
                 try {
                     # Ensure Scripting.FileSystemObject COM object is available for accurate folder size
                     $fso = New-Object -ComObject Scripting.FileSystemObject
