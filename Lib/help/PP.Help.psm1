@@ -148,7 +148,7 @@ $b[${h1}CONFIGURATION & CUSTOMIZATION:$e
 
     $b[${note}Key Settings:$e
     * $b[${param}ColorMode:$e $b[${index}1$e (None), $b[${index}2$e (Simple), $b[${index}3$e (Advanced). Controls which color set to use.
-    * $b[${param}DisplaySize:$e $b[${code}`$true$e/$b[${code}`$false$e. Show/hide file/folder size in list output.
+    * $b[${param}DisplaySize:$e $b[${code}`$true$e/$b[${code}`$false$e. Show/hide file/folder size in list output. Per-run override: $b[${cmd}pp ls -ds 0$e (off) / $b[${cmd}-ds 1$e (on); the value is saved back to the config.
     * $b[${param}DisplayPath:$e $b[${code}`$true$e/$b[${code}`$false$e. Show/hide full path in list output.
     * $b[${param}SimpleColors:$e Defines 'EvenRow' and 'OddRow' background/foreground colors.
     * $b[${param}AdvancedColors:$e Defines specific colors for 'Index', 'Name', 'Size',

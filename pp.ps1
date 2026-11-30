@@ -58,6 +58,7 @@ param(
     [Parameter(Mandatory = $false, ParameterSetName = 'List')][Alias('lc')][switch]$ListCommands,
     [Parameter(Mandatory = $false, ParameterSetName = 'List')][Alias('cg')][string]$CommandGroupFilter,
     [Parameter(Mandatory = $false, ParameterSetName = 'List')][ValidateSet(1, 2, 3)][int]$ColorMode,
+    [Parameter(Mandatory = $false, ParameterSetName = 'List')][Alias('ds')][ValidateSet(0, 1)][int]$DisplaySize,
 
      # --- Run Command ---
      [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')][ValidateNotNullOrEmpty()][Alias('cmd')]
@@ -745,6 +746,23 @@ switch ($Command.ToLower()) {
             Write-Debug "Using default ColorMode: $effectiveColorMode"
         }
     
+        # --- Apply DisplaySize Parameter Override ---
+        # Priority: Command-line parameter -> Config file (value already loaded into $powerpathConfig)
+        if ($PSBoundParameters.ContainsKey('DisplaySize')) {
+            $displaySizeBool = [bool]$DisplaySize
+            if ($powerpathConfig -and $powerpathConfig.PSObject.Properties.Match('DisplaySize').Count -gt 0) {
+                if ($powerpathConfig.DisplaySize -ne $displaySizeBool) {
+                    Write-Verbose "Updating DisplaySize configuration setting from $($powerpathConfig.DisplaySize) to $displaySizeBool."
+                    $powerpathConfig.DisplaySize = $displaySizeBool
+                    $updateConfig = $true
+                } else {
+                    Write-Debug "Parameter DisplaySize ($DisplaySize) matches config file. No update needed."
+                }
+            } else {
+                Write-Warning "Cannot update configuration: \$powerpathConfig object not loaded or missing DisplaySize property."
+            }
+        }
+
         # --- Save Config if it was Updated ---
         if ($updateConfig -and $configFilePath) {
             try {
