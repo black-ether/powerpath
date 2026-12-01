@@ -151,12 +151,12 @@ pp add -N "RunTests" -c { Invoke-Pester -Output Detailed } -g "ci"
 
 ##### 2. `pp list` (or `pp ls`) — View Saved Bookmarks 📄
 
-Displays saved path bookmarks (with optional directory/file size calculation and ANSI color themes) or saved command bookmarks. Running `pp list` caches the displayed index numbers in memory so you can reference them with `pp remove` or `pp rename`.
+Displays saved path bookmarks or saved command bookmarks. Use `-ShowSize` (`-s`) to calculate and display file and folder sizes. Running `pp list` caches the displayed index numbers in memory so you can reference them with `pp remove` or `pp rename`.
 
 ###### Syntax
 ```powershell
 # List Paths
-pp list [-Group <string>] [-All] [-ColorMode <1|2|3>]
+pp list [-Group <string>] [-All] [-ColorMode <1|2|3>] [-ShowSize]
 
 # List Commands
 pp list -ListCommands [-CommandGroupFilter <string>] [-All]
@@ -171,6 +171,7 @@ pp list -ListCommands [-CommandGroupFilter <string>] [-All]
 | `-ListCommands` | `-lc` | `switch` | Switches the listing mode from filesystem paths to saved command scriptblocks (including their `Condition` expressions, if set). |
 | `-CommandGroupFilter` | `-cg` | `string` | Used with `-lc` to display commands from a specific command group (e.g., `pp ls -lc -cg ci`). |
 | `-ColorMode` | — | `int` (`1`, `2`, `3`) | Sets the terminal color theme for path listings and persists the choice to `.config\pp_settings.json`. |
+| `-ShowSize` | `-s` | `switch` | Calculates and displays file and folder sizes for this listing. |
 
 ###### Examples
 ```powershell
@@ -312,7 +313,7 @@ pp remove 2            # 3. Remove command index 2
 
 PowerPath stores all data in plain, human-readable CSV and JSON files:
 
-* **Configuration (`.config/pp_settings.json`):** Controls `ColorMode` (`1`–`3`), `DisplaySize` (`true`/`false`), `DisplayPath` (`true`/`false`), and custom ANSI escape codes for `SimpleColors` and `AdvancedColors`.
+* **Configuration (`.config/pp_settings.json`):** Controls `ColorMode` (`1`–`3`), `DisplayPath` (`true`/`false`), and custom ANSI escape codes for `SimpleColors` and `AdvancedColors`.
 * **Path Storage:** Stored as `pp_list.csv` (default) and `pp_list_<group>.csv` with columns `Index,Path,CustomName`.
 * **Command Storage:** Stored in the `data/commands/` subdirectory as `pp_commands.csv` (default) and `pp_commands_<group>.csv` with columns `Index,CommandScript,CustomName,Condition`.
 
@@ -323,7 +324,6 @@ Configure colors and styles using ANSI codes in `.config/pp_settings.json`. Comb
 ```JSON
 {
   "ColorMode": 2, // 1 = None, 2 = Simple (use SimpleColors), 3 = Advanced (use AdvancedColors)
-  "DisplaySize": true, // Show size info for each entry (e.g., "109 MB")
   "DisplayPath": true, // Show full path for each entry
   "SimpleColors": { // "Cybersea" theme
     "EvenRow": "30;106", // Cyan text on black background
@@ -364,11 +364,13 @@ Full cd replacement, supports standard `cd` syntax too: `asd ..`, `asd ~`, `asd 
 - `asd -a`: Temporarily display _all_ items (including hidden).
 - `asd -df <0|1>`: Persistently hide (`0`) or show (`1`) files.
 - `asd -dd <0|1>`: Persistently hide (`0`) or show (`1`) directories.
+- `asd -ShowSize` or `asd -s` calculates and displays the storage summary for this listing.
 - `asd -sort <mode>`: Sort output. Keys:
     - `dm`, `dmd`: Date Modified Ascending, Descending (Default)
     - `dc`, 'dcd': Date Created Ascending, Descending
     - `la`, `lad`: Last Access Ascending, Descending
-    - `t`: File Extension `s`: Size (largest first, includes folders)
+    - `t`: File Extension
+    - `s`: Size (largest first, calculates item sizes to sort)
     - 'n', 'nd': Name Ascending, Descending
 - `asd <pp_index>`: If the argument is an index from the last `pp list` output, `asd` will navigate into that bookmarked directory.
 
@@ -387,7 +389,6 @@ JSON
     "fixedColumns": 4,  // Control the columns been listed 
     "showBorder": true,  // Show borders
     "showpath": true,    // Show current path header
-    "showsize": true,    // Show total size footer
     "counter": true,     // Show file/folder count in footer
     "colors": {          // Uses standard PowerShell color names
       "border": "Blue",

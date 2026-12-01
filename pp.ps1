@@ -58,6 +58,7 @@ param(
     [Parameter(Mandatory = $false, ParameterSetName = 'List')][Alias('lc')][switch]$ListCommands,
     [Parameter(Mandatory = $false, ParameterSetName = 'List')][Alias('cg')][string]$CommandGroupFilter,
     [Parameter(Mandatory = $false, ParameterSetName = 'List')][ValidateSet(1, 2, 3)][int]$ColorMode,
+    [Alias('s')][switch]$ShowSize,
 
      # --- Run Command ---
      [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')][ValidateNotNullOrEmpty()][Alias('cmd')]
@@ -119,7 +120,6 @@ $configFilePath = if (Test-Path $scriptConfPath) {
 #Prepare Default Configuration Object |(Setup)#Config
 $defaultConfig = [PSCustomObject]@{
     ColorMode    = 1
-    DisplaySize  = $true
     DisplayPath  = $true
     SimpleColors = [PSCustomObject]@{ EvenRow = '30;106'; OddRow = '7;30;46' }
     AdvancedColors = [PSCustomObject]@{
@@ -134,10 +134,6 @@ if ($configFilePath -and (Test-Path $configFilePath)) {
         $powerpathConfig = Get-Content -Raw -Path $configFilePath | ConvertFrom-Json -ErrorAction Stop #(#Config)
         Write-Debug "Loaded configuration from: $configFilePath"
         #4.1 Handle Missing Properties (#ErrorHandling)
-        if (-not $powerpathConfig.PSObject.Properties.Name.Contains('DisplaySize')) {
-            Write-Verbose "Configuration file '$configFilePath' is missing 'DisplaySize'. Using default $($defaultConfig.DisplaySize)."
-            $powerpathConfig | Add-Member -MemberType NoteProperty -Name 'DisplaySize' -Value $defaultConfig.DisplaySize
-        }
         if (-not $powerpathConfig.PSObject.Properties.Name.Contains('DisplayPath')) {
             Write-Verbose "Configuration file '$configFilePath' is missing 'DisplayPath'. Using default $($defaultConfig.DisplayPath)."
             $powerpathConfig | Add-Member -MemberType NoteProperty -Name 'DisplayPath' -Value $defaultConfig.DisplayPath
@@ -166,10 +162,6 @@ if ($PSCmdlet.ParameterSetName -eq 'Default' -and -not $PSBoundParameters.Contai
 }
 if ($PSBoundParameters.ContainsKey('Command') -and $Command -eq 'ls') {
     $Command = 'List'
-}
-if (-not (Test-Path variable:global:PowerPathSizeCache)) {
-    Write-Verbose "Initializing GLOBAL PowerPathSizeCache for the first time in this session."
-    $global:PowerPathSizeCache = @{}
 }
 if ($Command -eq 'Add' -and $PSCmdlet.ParameterSetName -eq 'AddCommand') {
     if (-not (Test-Path $Global:PowerPath_CommandDataDir)) {
@@ -776,28 +768,33 @@ switch ($Command.ToLower()) {
             break
         }
         # --- Cache Handling ---
-        $groupKey = if ($Group) { $Group.ToLower() } else { 'default' }
-        if (-not $global:PowerPathSizeCache.ContainsKey($groupKey)) {
-            Write-Debug "Initializing size cache for group '$groupKey'"
-            $global:PowerPathSizeCache[$groupKey] = @{}
+        if ($ShowSize) {
+            if (-not (Test-Path variable:global:PowerPathSizeCache)) {
+                Write-Verbose "Initializing GLOBAL PowerPathSizeCache for the first time in this session."
+                $global:PowerPathSizeCache = @{}
+            }
+            $groupKey = if ($Group) { $Group.ToLower() } else { 'default' }
+            if (-not $global:PowerPathSizeCache.ContainsKey($groupKey)) {
+                Write-Debug "Initializing size cache for group '$groupKey'"
+                $global:PowerPathSizeCache[$groupKey] = @{}
+            }
+            $currentGroupCache = $global:PowerPathSizeCache[$groupKey]
+            $currentListingPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         }
-        $currentGroupCache = $global:PowerPathSizeCache[$groupKey]
-        $currentListingPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         # --- End Cache Handling ---
 
-        $showSize = $powerpathConfig.DisplaySize
         $i = 1 # Initialize row counter
 
         Write-Host "" # Header Space
         # --- Main Listing Loop ---
         $mappings | ForEach-Object {
-            [void]$currentListingPaths.Add($_.Path) # Add path to tracker for cache cleanup
             $varNameDisplay = $_.VariableInfo.Name
-            $filePath = $_.Path
-            $item = Get-Item -LiteralPath $filePath -ErrorAction SilentlyContinue
             # --- Size Calculation/Caching ---
             $sizeStr = "N/A"
-            if ($showSize) {
+            if ($ShowSize) {
+                $filePath = $_.Path
+                [void]$currentListingPaths.Add($filePath)
+                $item = Get-Item -LiteralPath $filePath -ErrorAction SilentlyContinue
                 $cachedSizeUsed = $false # Keep this specific to the calc block
     
                 if ($item) {
@@ -844,7 +841,7 @@ switch ($Command.ToLower()) {
                     }
                     # $sizeStr remains "N/A" from initialization above
                 }
-            } # End of the 'if ($showSize)' block
+            }
             # --- End Size Calculation/Caching ---
             
             # --- Format and Output ---
@@ -854,7 +851,8 @@ switch ($Command.ToLower()) {
                                           -Path $_.Path `
                                           -RowNumber $i `
                                           -ColorMode $effectiveColorMode `
-                                          -ColorConfig $powerpathConfig
+                                          -ColorConfig $powerpathConfig `
+                                          -ShowSize $ShowSize.IsPresent
 
             Write-Host $rowString
             # --- End Format and Output ---
@@ -863,11 +861,13 @@ switch ($Command.ToLower()) {
 
         # --- Cache Cleanup ---
         # Remove entries from the cache that are no longer in the current listing for this group
-        $cachedPathsToRemove = $currentGroupCache.Keys | Where-Object { -not $currentListingPaths.Contains($_) }
-        if ($cachedPathsToRemove) {
-            Write-Debug "Cleaning up stale cache entries for group '$groupKey': $($cachedPathsToRemove -join ', ')"
-            foreach ($stalePath in $cachedPathsToRemove) {
-                $currentGroupCache.Remove($stalePath)
+        if ($ShowSize) {
+            $cachedPathsToRemove = $currentGroupCache.Keys | Where-Object { -not $currentListingPaths.Contains($_) }
+            if ($cachedPathsToRemove) {
+                Write-Debug "Cleaning up stale cache entries for group '$groupKey': $($cachedPathsToRemove -join ', ')"
+                foreach ($stalePath in $cachedPathsToRemove) {
+                    $currentGroupCache.Remove($stalePath)
+                }
             }
         }
         # --- End of Cache Cleanup ---
@@ -1153,7 +1153,9 @@ switch ($Command.ToLower()) {
                 if ($PSBoundParameters.ContainsKey('Debug') -and (-not (Test-Path variable:Global:PowerPath_DataFile))) { Write-Warning "Variable 'Global:PowerPath_DataFile' needed for cache invalidation not found." }
                 if ($null -ne $Global:PowerPath_DataFile) { # Example using script scope
                     $groupNameForInvalidation = if ($targetDataFile -ne $Global:PowerPath_DataFile) { [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_' } else { 'default' }
-                    if ($global:PowerPathSizeCache -is [System.Collections.IDictionary] -and $global:PowerPathSizeCache.ContainsKey($groupNameForInvalidation)) {
+                    if ((Test-Path variable:global:PowerPathSizeCache) -and
+                        $global:PowerPathSizeCache -is [System.Collections.IDictionary] -and
+                        $global:PowerPathSizeCache.ContainsKey($groupNameForInvalidation)) {
                         Write-Debug "Invalidating size cache for group '$groupNameForInvalidation' due to remove operation."
                         $global:PowerPathSizeCache.Remove($groupNameForInvalidation)
                     }
@@ -1557,7 +1559,9 @@ switch ($Command.ToLower()) {
                 if ($PSBoundParameters.ContainsKey('Debug') -and (-not (Test-Path variable:Global:PowerPath_DataFile))) { Write-Warning "Variable 'Global:PowerPath_DataFile' needed for cache invalidation not found." }
                 if ($null -ne $Global:PowerPath_DataFile) { 
                     $groupNameForInvalidation = if ($targetDataFile -ne $Global:PowerPath_DataFile) { [System.IO.Path]::GetFileNameWithoutExtension($targetDataFile) -replace 'pp_list_' } else { 'default' }
-                    if ($global:PowerPathSizeCache -is [System.Collections.IDictionary] -and $global:PowerPathSizeCache.ContainsKey($groupNameForInvalidation)) {
+                    if ((Test-Path variable:global:PowerPathSizeCache) -and
+                        $global:PowerPathSizeCache -is [System.Collections.IDictionary] -and
+                        $global:PowerPathSizeCache.ContainsKey($groupNameForInvalidation)) {
                         Write-Debug "Invalidating size cache for group '$groupNameForInvalidation' due to rename operation."
                         $global:PowerPathSizeCache.Remove($groupNameForInvalidation)
                     }

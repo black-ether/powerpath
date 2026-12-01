@@ -315,11 +315,11 @@ function Format-PowerPathListRow {
         [Parameter(Mandatory=$true)]
         [int]$ColorMode, 
         [Parameter(Mandatory=$false)]
-        [psobject]$ColorConfig
+        [psobject]$ColorConfig,
+        [bool]$ShowSize = ($null -eq $ColorConfig -or $ColorConfig.DisplaySize)
     )
     $b = "$([char]0x1b)" 
     $e = "$([char]0x1b)[0m" 
-    $showSizeColumn = $null -eq $ColorConfig -or $ColorConfig.DisplaySize
     $showPathColumn = $null -eq $ColorConfig -or $ColorConfig.DisplayPath
     $indexWidth = 2
     $nameWidth = 13
@@ -331,18 +331,21 @@ function Format-PowerPathListRow {
             "{0,$indexWidth} " -f $Index
             "{0,-$nameWidth}" -f $Name
         )
-        if ($showSizeColumn) { $parts += "{0,-$sizeWidth} " -f $Size }
+        if ($ShowSize) { $parts += "{0,-$sizeWidth} " -f $Size }
         if ($showPathColumn) { $parts += "{0}" -f $Path } 
         return $parts -join "  " 
         }
         default { 
-            if ($showSizeColumn) { $parts += "{0,-$sizeWidth}" -f $Size }
+            if ($ShowSize) { $parts += "{0,-$sizeWidth}" -f $Size }
             if ($showPathColumn) { $parts += "{0}" -f $Path } 
             return $parts -join "  " 
         }
         2 { 
             Write-Debug "DEBUG: Format-PowerPathListRow entered Mode 2." 
-            if (-not $ColorConfig -or -not $ColorConfig.SimpleColors) { Write-Warning "SimpleColors configuration missing."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path }
+            if (-not $ColorConfig -or -not $ColorConfig.SimpleColors) {
+                Write-Warning "SimpleColors configuration missing."
+                break
+            }
             $rowType = if ($RowNumber % 2 -eq 0) { 'EvenRow' } else { 'OddRow' }
             $colorCode = $ColorConfig.SimpleColors.$rowType
             Write-Debug "DEBUG: Format-PowerPathListRow Mode 2: RowType='$rowType', ColorCode='$colorCode'" 
@@ -350,26 +353,31 @@ function Format-PowerPathListRow {
             $indexPart = "{0,$indexWidth}" -f $Index
             $namePart = "{0,-$nameWidth}  " -f $Name
             $parts = @($indexPart, $namePart)
-            if ($showSizeColumn) { $parts += "{0,-$sizeWidth}" -f $Size }
+            if ($ShowSize) { $parts += "{0,-$sizeWidth}" -f $Size }
             if ($showPathColumn) { $parts += "{0,-$pathWidth}" -f $Path }
             $content = $parts -join " | "
             return "$b[${colorCode}m$content$e"
         }
         3 { 
-            if (-not $ColorConfig -or -not $ColorConfig.AdvancedColors) { Write-Warning "AdvancedColors configuration missing."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path }
+            if (-not $ColorConfig -or -not $ColorConfig.AdvancedColors) {
+                Write-Warning "AdvancedColors configuration missing."
+                break
+            }
             $rowType = if ($RowNumber % 2 -eq 0) { 'EvenRow' } else { 'OddRow' }
             $colors = $ColorConfig.AdvancedColors.$rowType
-            if (-not $colors) { Write-Warning "Color object for '$rowType' missing in AdvancedColors."; return "{0,$indexWidth}  {1,-$nameWidth}  {2,-$sizeWidth} {3}" -f $Index, $Name, $Size, $Path } 
+            if (-not $colors) {
+                Write-Warning "Color object for '$rowType' missing in AdvancedColors."
+                break
+            }
             $c1 = $colors.PSObject.Properties['Index'].Value 
             $c2 = $colors.PSObject.Properties['Name'].Value  
-            $c3 = $colors.PSObject.Properties['Size'].Value  
             $c4 = $colors.PSObject.Properties['Path'].Value  
             $indexProperty = $colors.PSObject.Properties['Index']
             $c1 = if ($null -ne $indexProperty) { $indexProperty.Value } else { $null }
             $nameProperty = $colors.PSObject.Properties['Name']
             $c2 = if ($null -ne $nameProperty) { $nameProperty.Value } else { $null }
             $c3 = $null 
-            if ($showSizeColumn) {
+            if ($ShowSize) {
                 $sizeProperty = $colors.PSObject.Properties['Size']
                 if ($null -ne $sizeProperty) {
                     $c3 = $sizeProperty.Value
@@ -387,7 +395,7 @@ function Format-PowerPathListRow {
             $parts += if ($c1) { "$b[${c1}m${indexContent}$e" } else { $indexContent }
             $nameContent = " {0,-$nameWidth}  " -f $Name
             $parts += if ($c2) { "$b[${c2}m${nameContent}$e" } else { $nameContent }
-            if ($showSizeColumn) {
+            if ($ShowSize) {
                 $sizeContent = "  {0,-$sizeWidth}" -f $Size
                 $parts += if ($c3) { "$b[${c3}m${sizeContent}$e" } else { $sizeContent }
             }
@@ -400,6 +408,8 @@ function Format-PowerPathListRow {
             return $parts -join "" 
             }
     }
+    $sizePart = if ($ShowSize) { "  {0,-$sizeWidth}" -f $Size }
+    return "{0,$indexWidth}  {1,-$nameWidth}{2} {3}" -f $Index, $Name, $sizePart, $Path
 }
 function Update-PowerPathLoaderScript {
     param(

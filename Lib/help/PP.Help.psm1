@@ -68,6 +68,7 @@ $b[${h1}SUBCOMMANDS:$e
         - $b[${cmd}pp list$e                    : Shows bookmarks in the $b[${note}default group$e.
         - $b[${cmd}pp list -g <group>$e         : Shows bookmarks in a $b[${code}specific group$e.
         - $b[${cmd}pp list -a$e                 : Lists all available $b[${note}groups$e and entry counts.
+        - $b[${cmd}pp list -ShowSize$e          : Calculates and displays file and folder sizes (-s).
         - $b[${param}pp ls -colormode <1|2|3>$e   : Sets output color scheme (1: None, 2: Simple, 3: Advanced).
                                   $b[${note}Customize colors in $b[${code}.config/pp_settings.json$e.$e
         Commands ($b[${param}-lc$e):
@@ -142,13 +143,12 @@ $b[${h1}USAGE EXAMPLES:$e
 
 =================================================================
 $b[${h1}CONFIGURATION & CUSTOMIZATION:$e
-    Output appearance, including colors and displayed information (size, path),
+    Output appearance, including colors and path visibility,
     can be customized in the $b[${cmd}.config/pp_settings.json$e file located in the
     script's root directory.
 
     $b[${note}Key Settings:$e
     * $b[${param}ColorMode:$e $b[${index}1$e (None), $b[${index}2$e (Simple), $b[${index}3$e (Advanced). Controls which color set to use.
-    * $b[${param}DisplaySize:$e $b[${code}`$true$e/$b[${code}`$false$e. Show/hide file/folder size in list output.
     * $b[${param}DisplayPath:$e $b[${code}`$true$e/$b[${code}`$false$e. Show/hide full path in list output.
     * $b[${param}SimpleColors:$e Defines 'EvenRow' and 'OddRow' background/foreground colors.
     * $b[${param}AdvancedColors:$e Defines specific colors for 'Index', 'Name', 'Size',
@@ -203,6 +203,7 @@ $b[${h1}SUBCOMMANDS:$e
         - $b[${cmd}pp ls$e            : Shows default group bookmarks.
         - $b[${cmd}pp ls -g <group>$e$b$e : Shows bookmarks in a specific group.
         - $b[${cmd}pp ls -a$e         : Lists all available groups.
+        - $b[${cmd}pp ls -s$e         : Calculates and displays file and folder sizes.
         - $b[${cmd}pp ls -lc$e$b$e    : Shows command bookmarks (-cg <group>, -a).
 
     $b[${h2}pp set$e -N <name> [-g <group>] -when '<expr>' 🎯

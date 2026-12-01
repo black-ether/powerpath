@@ -16,6 +16,8 @@
                  'la', 'lad'       # Last Access Ascending, Last Access Descending
                 )]
     [string]$Sort = "dmd",
+    [Alias('s')]
+    [switch]$ShowSize,
     [Alias('help')]
     [switch]$h 
 )
@@ -72,6 +74,7 @@ $b[${h1}FLAGS:$e
     $b[${cmd}-a$e                     Show all (including hidden)
     $b[${cmd}-df <0|1>$e              Toggle file display (0 = hide, 1 = show)
     $b[${cmd}-dd <0|1>$e              Toggle directory display (0 = hide, 1 = show)
+    $b[${cmd}-ShowSize, -s$e           Calculate and display the storage summary
     $b[${cmd}-sort <mode>$e           Sort output. Keys: 
 
                             - s: Size
@@ -109,7 +112,6 @@ $defaultConfig = [PSCustomObject]@{
         "fixedColumns"= 3
         showBorder  = $true
         showpath     = $true
-        showsize     = $true
         counter      = $true
         colors      = [PSCustomObject]@{ 
             border = "Blue"
@@ -318,7 +320,7 @@ if ($targetPath) {
                             -FolderColor $config.display.colors.folder `
                             -FileColor $config.display.colors.file `
                             -ShowBorder $config.display.showBorder `
-                            -ShowSize $config.display.showsize `
+                            -ShowSize $ShowSize.IsPresent `
                             -ShowCounter $config.display.counter `
                             -LayoutMode $config.display.layoutMode `
                             -FixedColumns $config.display.fixedColumns
