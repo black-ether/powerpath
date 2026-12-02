@@ -412,31 +412,10 @@ function Update-PowerPathLoaderScript {
 # POWERPATH Loader Script - Automatically generated/updated by powerpath.ps1
 . (Join-Path -Path $PSScriptRoot -ChildPath 'pp_globals.ps1')
 $ErrorActionPreference = 'SilentlyContinue'
-# Process all CSV files including groups
+# Enumerate all CSV files including groups. The path-loading pass itself runs
+# further below, after the loader helper functions are defined (a pass at this
+# point would fail on every row: the helpers do not exist yet in the script).
 $csvFiles = Get-ChildItem -Path $Global:PowerPath_StorageDir -Filter "pp_list*.csv" | Sort-Object Name
-foreach ($csvFile in $csvFiles) {
-    $powerpathDataFile = $csvFile.FullName
-    if (Test-Path $powerpathDataFile) {
-        try {
-            $fileContent = Get-Content $powerpathDataFile -Raw -ErrorAction SilentlyContinue
-            if (-not [string]::IsNullOrWhiteSpace($fileContent)) {
-                $csvData = $fileContent | ConvertFrom-Csv -ErrorAction Stop
-                if ($null -ne $csvData) {
-                    $i = 1
-                    foreach ($row in $csvData) {
-                        if ($row.PSObject.Properties.Name -contains 'Path' -and -not [string]::IsNullOrWhiteSpace($row.Path)) {
-                            $index = if ($row.PSObject.Properties.Name -contains 'Index') { $row.Index } else { $i }
-                            $customNameValue = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
-                            $resolvedVarName = Get-PowerPathVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
-                            Set-PowerPathGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
-                            $i++
-                        }
-                    }
-                }
-            }
-        } catch { }
-    }
-}
 function Set-PowerPathGlobalCommandVariableFromLoader {
     param([string]$VarName, [string]$CommandContent, [string]$SourceFile = 'Unknown Command File') # Added SourceFile for context
     if (-not (Test-IsValidVariableNameLoader -Name $VarName)) {
@@ -483,7 +462,7 @@ function Set-PowerPathGlobalCommandVariableFromLoader {
 }
 function Test-IsValidVariableNameLoader { 
     param([string]$Name) 
-    return (![string]::IsNullOrEmpty($Name)) -and ($Name -match '^[a-zA-Z_][a-zA-Z0-9_]*$')
+    return (![string]::IsNullOrEmpty($Name)) -and ($Name -match '^[a-zA-Z_][a-zA-Z0-9_-]*$')
 }
 function Get-PowerPathVariableInfoLoader {
     param([string]$Path, [int]$PathIndex, [string]$CustomName)
