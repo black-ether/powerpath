@@ -1066,6 +1066,47 @@ switch ($Command.ToLower()) {
                 }
                 Write-Debug "Remove: Snapshot verified against file (Index $Index, Path '$contentToRemove')."
             }
+            # --- Verify Listing Snapshot Against File (Commands, C2 / S-C1) ---
+            # Plan §6 option (a), mirroring the path gate above: the snapshot
+            # rows belonging to the target SourceFile, in listing order,
+            # correspond one-to-one to the file's valid rows in file order
+            # (valid = the acceptance rule 'list -lc' itself uses: non-empty
+            # CommandScript and CustomName). The target is the k-th valid row,
+            # where k is the snapshot row's position among that file's snapshot
+            # rows. Confirm its CustomName + CommandScript still match the
+            # snapshot before ANY mutation (the variable removal below
+            # included); on any mismatch, refuse and change nothing.
+            $commandTargetPosition = -1 # k; set by this verify, used by the save filter below
+            $commandValidRowFilter = {
+                $rowProps = $_.PSObject.Properties.Name
+                ($rowProps -contains 'CommandScript') -and ($rowProps -contains 'CustomName') -and
+                (-not [string]::IsNullOrWhiteSpace($_.CommandScript)) -and (-not [string]::IsNullOrWhiteSpace($_.CustomName))
+            }
+            if ($removalType -eq 'powerpath_commands') {
+                $verifyContent = @()
+                try {
+                    $verifyImported = Import-Csv -Path $targetDataFile -ErrorAction Stop
+                    if ($null -ne $verifyImported) { $verifyContent = @($verifyImported) }
+                } catch {
+                    Write-Error "Remove: Failed to read or parse target file '$targetDataFile'. Error: $($_.Exception.Message)"
+                    break
+                }
+                $snapshotRowsForFile = @($mappings | Where-Object { $_.SourceFile -eq $targetDataFile })
+                for ($pos = 0; $pos -lt $snapshotRowsForFile.Count; $pos++) {
+                    if ($snapshotRowsForFile[$pos].Index -eq $Index) { $commandTargetPosition = $pos; break }
+                }
+                $verifyValidRows = @($verifyContent | Where-Object $commandValidRowFilter)
+                if ($commandTargetPosition -lt 0 -or $commandTargetPosition -ge $verifyValidRows.Count) {
+                    Write-Error "Cannot remove item. The listing is stale: index $Index no longer exists in the current file. Run 'pp list -lc' again."
+                    break
+                }
+                $verifiedRow = $verifyValidRows[$commandTargetPosition]
+                if ($verifiedRow.CustomName.Trim() -ne $nameToRemove -or $verifiedRow.CommandScript.Trim() -ne $contentToRemove) {
+                    Write-Error "Cannot remove item. The listing is stale: index $Index was listed as command '$nameToRemove', but the file now has '$($verifiedRow.CustomName.Trim())' at that position. Run 'pp list -lc' again."
+                    break
+                }
+                Write-Debug "Remove: Snapshot verified against file (Index $Index, command '$nameToRemove' at valid-row position $($commandTargetPosition + 1) of '$targetDataFile')."
+            }
             # --- End Verify Listing Snapshot ---
 
             # --- Determine Variable Name and Remove Associated Global Variable ---
@@ -1137,7 +1178,9 @@ switch ($Command.ToLower()) {
                 # Filter the content read *FROM THE FILE*, excluding the target row.
                 # Paths (DP-2a/R6): exclude exactly the verified snapshot row, matched
                 # on Index + Path ($contentToRemove), so duplicate-Index rows survive.
-                # Commands keep the original Index-only filter.
+                # Commands (C2): exclude exactly the verified row - the
+                # $commandTargetPosition-th valid row of this read, matched by
+                # object identity - never every stored-Index match.
                 $indexAsString = $Index.ToString()
                 if ($removalType -eq 'powerpath') {
                     if ($snapshotHealed) {
@@ -1149,7 +1192,13 @@ switch ($Command.ToLower()) {
                         $contentToSave = $targetFileContent | Where-Object { -not ($_.Index -eq $indexAsString -and $_.Path -eq $contentToRemove) }
                     }
                 } else {
-                    $contentToSave = $targetFileContent | Where-Object { $_.Index -ne $indexAsString }
+                    $validRowsNow = @($targetFileContent | Where-Object $commandValidRowFilter)
+                    if ($commandTargetPosition -lt 0 -or $commandTargetPosition -ge $validRowsNow.Count) {
+                        Write-Error "Remove: The verified command row at valid-row position $($commandTargetPosition + 1) could not be re-located in '$targetDataFile'. File not modified."
+                        break
+                    }
+                    $verifiedRowNow = $validRowsNow[$commandTargetPosition]
+                    $contentToSave = $targetFileContent | Where-Object { -not [object]::ReferenceEquals($_, $verifiedRowNow) }
                 }
 
                 # Local variable for re-indexed data, needed ONLY if saving paths AND updating path vars/map later
@@ -1560,6 +1609,47 @@ switch ($Command.ToLower()) {
                 }
                 Write-Debug "Rename: Snapshot verified against file (Index $Index, Path '$contentToMatch')."
             }
+            # --- Verify Listing Snapshot Against File (Commands, C2 / S-C1) ---
+            # Same gate as remove (plan §6 option (a)): the snapshot rows for
+            # the target SourceFile, in listing order, correspond one-to-one
+            # to the file's valid rows in file order (valid = the 'list -lc'
+            # acceptance rule: non-empty CommandScript and CustomName). The
+            # target is the k-th valid row, where k is the snapshot row's
+            # position among that file's snapshot rows. Confirm its
+            # CustomName + CommandScript still match the snapshot before ANY
+            # mutation (the old variable removal below included); on any
+            # mismatch, refuse and change nothing.
+            $commandTargetPosition = -1 # k; set by this verify, used by the rename loop below
+            $commandValidRowFilter = {
+                $rowProps = $_.PSObject.Properties.Name
+                ($rowProps -contains 'CommandScript') -and ($rowProps -contains 'CustomName') -and
+                (-not [string]::IsNullOrWhiteSpace($_.CommandScript)) -and (-not [string]::IsNullOrWhiteSpace($_.CustomName))
+            }
+            if ($renameType -eq 'powerpath_commands') {
+                $verifyContent = @()
+                try {
+                    $verifyImported = Import-Csv -Path $targetDataFile -ErrorAction Stop
+                    if ($null -ne $verifyImported) { $verifyContent = @($verifyImported) }
+                } catch {
+                    Write-Error "Rename: Failed to read/parse target file '$targetDataFile'. Error: $($_.Exception.Message)"
+                    break
+                }
+                $snapshotRowsForFile = @($mappings | Where-Object { $_.SourceFile -eq $targetDataFile })
+                for ($pos = 0; $pos -lt $snapshotRowsForFile.Count; $pos++) {
+                    if ($snapshotRowsForFile[$pos].Index -eq $Index) { $commandTargetPosition = $pos; break }
+                }
+                $verifyValidRows = @($verifyContent | Where-Object $commandValidRowFilter)
+                if ($commandTargetPosition -lt 0 -or $commandTargetPosition -ge $verifyValidRows.Count) {
+                    Write-Error "Cannot rename item. The listing is stale: index $Index no longer exists in the current file. Run 'pp list -lc' again."
+                    break
+                }
+                $verifiedRow = $verifyValidRows[$commandTargetPosition]
+                if ($verifiedRow.CustomName.Trim() -ne $customNameToMatch -or $verifiedRow.CommandScript.Trim() -ne $contentToMatch) {
+                    Write-Error "Cannot rename item. The listing is stale: index $Index was listed as command '$customNameToMatch', but the file now has '$($verifiedRow.CustomName.Trim())' at that position. Run 'pp list -lc' again."
+                    break
+                }
+                Write-Debug "Rename: Snapshot verified against file (Index $Index, command '$customNameToMatch' at valid-row position $($commandTargetPosition + 1) of '$targetDataFile')."
+            }
             # --- End Verify Listing Snapshot ---
 
             # --- Restart-Divergence Warning (Paths Only) ---
@@ -1621,6 +1711,20 @@ switch ($Command.ToLower()) {
                     break
                 }
 
+                # Commands (C2): locate the verified row in THIS read - the
+                # $commandTargetPosition-th valid row - so the loop below
+                # renames exactly that row by object identity, never every
+                # stored-Index match.
+                $verifiedRenameRow = $null
+                if ($renameType -eq 'powerpath_commands') {
+                    $validRowsNow = @($targetFileContent | Where-Object $commandValidRowFilter)
+                    if ($commandTargetPosition -lt 0 -or $commandTargetPosition -ge $validRowsNow.Count) {
+                        Write-Error "Rename: The verified command row at valid-row position $($commandTargetPosition + 1) could not be re-located in '$targetDataFile'. File not modified."
+                        break
+                    }
+                    $verifiedRenameRow = $validRowsNow[$commandTargetPosition]
+                }
+
                 # Iterate through the file content and create the updated list
                 $updatedFileContent = [System.Collections.Generic.List[object]]::new()
                 $updatePerformed = $false
@@ -1635,9 +1739,12 @@ switch ($Command.ToLower()) {
 
                     # Check if the current row is the item to rename.
                     # Paths: the verified snapshot row, matched on Index + Path (DP-2b/R14),
-                    # so duplicate-Index rows are left untouched. Commands: Index only, as before.
+                    # so duplicate-Index rows are left untouched. Commands (C2): exactly
+                    # the verified row, matched by object identity.
                     # Healed snapshot rows match on EffectiveIndex + Path instead.
-                    if ($renameType -eq 'powerpath' -and $snapshotHealed) {
+                    if ($renameType -eq 'powerpath_commands') {
+                        $isRowToRename = [object]::ReferenceEquals($row, $verifiedRenameRow)
+                    } elseif ($renameType -eq 'powerpath' -and $snapshotHealed) {
                         $isRowToRename = ($row.PSObject.Properties.Name -contains 'EffectiveIndex') -and ($null -ne $row.EffectiveIndex) -and ($row.EffectiveIndex -eq $Index)
                     } else {
                         $isRowToRename = ($row.PSObject.Properties.Name -contains 'Index') -and ($row.Index -eq $indexAsString)
