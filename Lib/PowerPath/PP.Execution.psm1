@@ -316,6 +316,44 @@ function Get-PowerPathMappings {
                 # a usable positional number (flagged IndexHealed) instead of
                 # displaying as 0 and being untargetable.
                 $null = Resolve-PowerPathRowIndices -Rows $csvData
+                # Phase 5 (E4-06/E4-07): warn - never reject - on rows whose raw
+                # shape is suspicious: more fields than the header (an unquoted
+                # comma shifting the columns) or a truncated final line. The
+                # line<->row mapping is only attempted when the non-empty line
+                # count and the parsed row count line up exactly; otherwise the
+                # file is left alone rather than risk a wrong or false warning.
+                # Row numbers in the messages are file line numbers (header = 1).
+                # Each warning fires once per session per row.
+                try {
+                    $rawLines = @($fileContent -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                    if ($rawLines.Count -ge 2 -and $csvData.Count -eq ($rawLines.Count - 1)) {
+                        $headerCount = (Split-PowerPathCsvLine -Line $rawLines[0]).Fields.Count
+                        if ($null -eq $global:PowerPath_SuspiciousWarned) { $global:PowerPath_SuspiciousWarned = @{} }
+                        for ($li = 1; $li -lt $rawLines.Count; $li++) {
+                            $lineInfo = Split-PowerPathCsvLine -Line $rawLines[$li]
+                            $warnKind = $null
+                            $warnText = $null
+                            if ($lineInfo.Fields.Count -gt $headerCount) {
+                                $warnKind = 'extra-fields'
+                                $warnText = "Row $($li + 1) in '$FilePath' has $($lineInfo.Fields.Count) fields but the header has $headerCount - extra values are ignored and the columns may be shifted (an unquoted comma in a value is the usual cause). It was read as path '$($csvData[$li - 1].Path)'."
+                            } elseif ($li -eq ($rawLines.Count - 1) -and ($lineInfo.Fields.Count -lt $headerCount -or $lineInfo.UnterminatedQuote)) {
+                                $warnKind = 'truncated-tail'
+                                $quoteNote = if ($lineInfo.UnterminatedQuote) { ' and an unterminated quote' } else { '' }
+                                $warnText = "The last row (row $($li + 1)) in '$FilePath' looks truncated - it has $($lineInfo.Fields.Count) of $headerCount fields$quoteNote. It was read as path '$($csvData[$li - 1].Path)'; check the end of the file."
+                            }
+                            if ($null -ne $warnKind) {
+                                # Key includes the raw line: repeat loads of the same
+                                # file stay quiet, but a different corruption at the
+                                # same row still warns.
+                                $warnKey = "$FilePath|$($li + 1)|$warnKind|$($rawLines[$li])"
+                                if (-not $global:PowerPath_SuspiciousWarned.ContainsKey($warnKey)) {
+                                    $global:PowerPath_SuspiciousWarned[$warnKey] = $true
+                                    Write-Warning $warnText
+                                }
+                            }
+                        }
+                    }
+                } catch { }
                 foreach ($row in $csvData) {
                     if ($null -ne $row.EffectiveIndex) {
                         $customName = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
