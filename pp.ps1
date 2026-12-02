@@ -1346,6 +1346,15 @@ switch ($Command.ToLower()) {
             # Determine item type for message (already determined earlier)
             $itemType = if ($removalType -eq 'powerpath_commands') { 'command' } else { 'path' }
 
+            # Phase 5 (E4-16 cosmetic): for paths, the slot after 'path' must show
+            # the removed row's Path - $removedItemDisplay holds the variable NAME
+            # (e.g. "Removed index 1 (path 'alpha')" for a bookmark whose path is
+            # '/.../alpha'), which reads as if the name were the path. The command
+            # branch keeps its name display, unchanged.
+            if ($removalType -eq 'powerpath') {
+                $removedItemDisplay = "'$contentToRemove'"
+            }
+
             # Construct and write message (using $groupMsg)
             Write-Host "Removed index $Index ($itemType $removedItemDisplay) $groupMsg"
             # --- End Final Success Message ---
