@@ -1180,6 +1180,10 @@ switch ($Command.ToLower()) {
 
                 } elseif ($removalType -eq 'powerpath_commands') {
                     # --- MODIFIED: Re-index Commands Logic ---
+                    # Preserve the Condition column when the source file has one (R8),
+                    # mirroring the column decision in 'pp set'. Files without the
+                    # column keep the exact three-column output.
+                    $hasConditionColumn = ($targetFileContent.Count -gt 0 -and $targetFileContent[0].PSObject.Properties.Name -contains 'Condition')
                     $reindexedCommands = [System.Collections.Generic.List[object]]::new()
                     $currentIndex = 1
                     # Decide on sorting order, e.g., by original index if available & numeric, or by CustomName
@@ -1189,17 +1193,23 @@ switch ($Command.ToLower()) {
                         # Ensure properties exist before accessing
                         $script = if ($item.PSObject.Properties.Name -contains 'CommandScript') { $item.CommandScript } else { '' }
                         $name = if ($item.PSObject.Properties.Name -contains 'CustomName') { $item.CustomName } else { '' }
+                        $condition = if ($item.PSObject.Properties.Name -contains 'Condition') { $item.Condition } else { '' }
 
-                        $props = @{ Index = $currentIndex; CommandScript = $script; CustomName = $name }
+                        $props = @{ Index = $currentIndex; CommandScript = $script; CustomName = $name; Condition = $condition }
                         $reindexedCommands.Add([PSCustomObject]$props)
                         $currentIndex++
                     }
                     Write-Debug "Remove: Saving $($reindexedCommands.Count) re-indexed command items back to $targetDataFile."
-                    $csvContent.Add('"Index","CommandScript","CustomName"')
+                    if ($hasConditionColumn) { $csvContent.Add('"Index","CommandScript","CustomName","Condition"') } else { $csvContent.Add('"Index","CommandScript","CustomName"') }
                     $reindexedCommands | ForEach-Object {
                         $escapedContent = if ($null -ne $_.CommandScript) { $_.CommandScript -replace '"','""' } else { '' }
                         $escapedName = if ($null -ne $_.CustomName) { $_.CustomName -replace '"','""' } else { '' }
-                        $csvContent.Add(('"{0}","{1}","{2}"' -f $_.Index, $escapedContent, $escapedName))
+                        if ($hasConditionColumn) {
+                            $escapedCondition = if ($null -ne $_.Condition) { $_.Condition -replace '"','""' } else { '' }
+                            $csvContent.Add(('"{0}","{1}","{2}","{3}"' -f $_.Index, $escapedContent, $escapedName, $escapedCondition))
+                        } else {
+                            $csvContent.Add(('"{0}","{1}","{2}"' -f $_.Index, $escapedContent, $escapedName))
+                        }
                     }
                     # No need to assign to $reindexedContentToSave as commands don't use it post-save in your original code
 
@@ -1648,6 +1658,10 @@ switch ($Command.ToLower()) {
                             if ($row.PSObject.Properties.Name -contains 'CommandScript') {
                                 $props.CommandScript = $row.CommandScript
                              } else { Write-Warning "Rename: Row Index '$($props.Index)' missing CommandScript!"; $props.CommandScript = ''}
+                            # Preserve the row's Condition through the rebuild (R8)
+                            if ($row.PSObject.Properties.Name -contains 'Condition') {
+                                $props.Condition = $row.Condition
+                            }
                         } else { # Must be 'powerpath' type
                              # --- CHANGE (Safer): Assign directly from $row.Path ---
                              if ($row.PSObject.Properties.Name -contains 'Path') {
@@ -1707,23 +1721,33 @@ switch ($Command.ToLower()) {
                     # --- Format for COMMAND file (CommandScript, CustomName) ---
                     # Use $updatedFileContent directly. No re-indexing needed.
                     # Select only needed properties AFTER ensuring they exist
+                    # Preserve the Condition column when the source file has one (R8),
+                    # mirroring the column decision in 'pp set'. Files without the
+                    # column keep the exact three-column output.
+                    $hasConditionColumn = ($targetFileContent.Count -gt 0 -and $targetFileContent[0].PSObject.Properties.Name -contains 'Condition')
                     $commandsToSave = @()
                     foreach($item in $updatedFileContent) {
                         $cmdScript = if($item.PSObject.Properties.Name -contains 'CommandScript') { $item.CommandScript } else { Write-Warning "Missing CommandScript during command save prep"; $null }
                         $custName = if($item.PSObject.Properties.Name -contains 'CustomName') { $item.CustomName } else { Write-Warning "Missing CustomName during command save prep"; $null }
+                        $cmdCondition = if($item.PSObject.Properties.Name -contains 'Condition') { $item.Condition } else { '' }
                         if ($null -ne $cmdScript -and $null -ne $custName) {
-                            $commandsToSave += [PSCustomObject]@{ Index = $item.Index; CommandScript = $cmdScript; CustomName = $custName }
+                            $commandsToSave += [PSCustomObject]@{ Index = $item.Index; CommandScript = $cmdScript; CustomName = $custName; Condition = $cmdCondition }
                         }
                     }
 
                     Write-Debug "Rename: Saving $($commandsToSave.Count) command items back to $targetDataFile."
-                    $csvContent.Add('"Index","CommandScript","CustomName"') # CORRECTED Header
+                    if ($hasConditionColumn) { $csvContent.Add('"Index","CommandScript","CustomName","Condition"') } else { $csvContent.Add('"Index","CommandScript","CustomName"') } # CORRECTED Header
                     $commandsToSave | ForEach-Object { # Iterate through the filtered/selected objects
                         # Handle potential $null values during replacement
                         $indexValue = if ($_.PSObject.Properties.Name -contains 'Index') { $_.Index } else { '' } 
                         $escapedContent = if ($null -ne $_.CommandScript) { $_.CommandScript -replace '"','""' } else { '' }
                         $escapedName = if ($null -ne $_.CustomName) { $_.CustomName -replace '"','""' } else { '' }
-                        $csvContent.Add(('"{0}","{1}","{2}"' -f $indexValue, $escapedContent, $escapedName)) # Format excludes Index
+                        if ($hasConditionColumn) {
+                            $escapedCondition = if ($null -ne $_.Condition) { $_.Condition -replace '"','""' } else { '' }
+                            $csvContent.Add(('"{0}","{1}","{2}","{3}"' -f $indexValue, $escapedContent, $escapedName, $escapedCondition))
+                        } else {
+                            $csvContent.Add(('"{0}","{1}","{2}"' -f $indexValue, $escapedContent, $escapedName)) # Format excludes Index
+                        }
                     }
                     # NOTE: $reindexedContentToSave remains $null in this branch, which is correct
 
