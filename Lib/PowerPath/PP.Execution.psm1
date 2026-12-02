@@ -25,11 +25,233 @@ function Get-PowerPathVariableInfo {
     }
     return [PSCustomObject]@{ Name = "$PathIndex"; Type = 'Index' }
 }
+function Split-PowerPathCsvLine {
+    param([AllowEmptyString()][string]$Line)
+    # Quote-aware single-line CSV splitter (header inspection and field-count
+    # checks only - ConvertFrom-Csv remains the authority for row parsing).
+    $fields = [System.Collections.Generic.List[string]]::new()
+    $sb = [System.Text.StringBuilder]::new()
+    $inQuotes = $false
+    $unterminated = $false
+    $i = 0
+    $len = $Line.Length
+    while ($i -lt $len) {
+        $ch = $Line[$i]
+        if ($inQuotes) {
+            if ($ch -eq '"') {
+                if ($i + 1 -lt $len -and $Line[$i + 1] -eq '"') { [void]$sb.Append('"'); $i += 2; continue }
+                $inQuotes = $false; $i++; continue
+            }
+            [void]$sb.Append($ch); $i++; continue
+        } else {
+            if ($ch -eq '"') { $inQuotes = $true; $i++; continue }
+            if ($ch -eq ',') { $fields.Add($sb.ToString()); [void]$sb.Clear(); $i++; continue }
+            [void]$sb.Append($ch); $i++; continue
+        }
+    }
+    if ($inQuotes) { $unterminated = $true }
+    $fields.Add($sb.ToString())
+    return [PSCustomObject]@{ Fields = $fields.ToArray(); UnterminatedQuote = $unterminated }
+}
+function Test-PowerPathDataFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [ValidateSet('Paths', 'Commands')][string]$Kind = 'Paths'
+    )
+    # Phase 5 validation contract. States:
+    #   Missing - no such file (a normal, writable state)
+    #   Empty   - whitespace-only content, or header-only with the expected
+    #             column(s) present (a valid, empty data file)
+    #   Valid   - parses as CSV and the expected column(s) are present
+    #   Damaged - content that cannot be parsed as CSV, or that lacks the
+    #             expected column(s) (for path files: 'Path'; for command
+    #             files: 'CommandScript' and 'CustomName')
+    $expected = if ($Kind -eq 'Paths') { @('Path') } else { @('CommandScript', 'CustomName') }
+    $result = [PSCustomObject]@{ FilePath = $FilePath; Kind = $Kind; State = 'Missing'; Reason = 'File does not exist.'; Columns = @() }
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        return $result
+    }
+    $content = $null
+    try {
+        $content = Get-Content -LiteralPath $FilePath -Raw -Encoding UTF8 -ErrorAction Stop
+    } catch {
+        $result.State = 'Damaged'; $result.Reason = "File could not be read: $($_.Exception.Message)"
+        return $result
+    }
+    if ([string]::IsNullOrWhiteSpace($content)) {
+        $result.State = 'Empty'; $result.Reason = 'File is empty or whitespace only.'
+        return $result
+    }
+    $rows = $null
+    try {
+        $rows = @($content | ConvertFrom-Csv -Delimiter ',' -ErrorAction Stop)
+    } catch {
+        $result.State = 'Damaged'; $result.Reason = "CSV parse failed: $($_.Exception.Message)"
+        return $result
+    }
+    $columns = @()
+    if ($rows.Count -gt 0) {
+        $columns = @($rows[0].PSObject.Properties.Name)
+    } else {
+        $firstLine = @($content -split "`r`n|`n|`r" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+        if ($firstLine.Count -gt 0) {
+            $columns = @((Split-PowerPathCsvLine -Line $firstLine[0]).Fields | ForEach-Object { $_.Trim() })
+        }
+    }
+    $result.Columns = $columns
+    $missing = @($expected | Where-Object { $columns -notcontains $_ })
+    if ($missing.Count -gt 0) {
+        $result.State = 'Damaged'; $result.Reason = "Missing expected column(s): $($missing -join ', ')."
+        return $result
+    }
+    if ($rows.Count -eq 0) {
+        $result.State = 'Empty'; $result.Reason = 'Header only; no data rows.'
+        return $result
+    }
+    $result.State = 'Valid'; $result.Reason = 'OK'
+    return $result
+}
+function Get-PowerPathBackupFiles {
+    param([Parameter(Mandatory = $true)][string]$FilePath)
+    $dir = Split-Path -Path $FilePath -Parent
+    if ([string]::IsNullOrEmpty($dir)) { $dir = '.' }
+    $name = [System.IO.Path]::GetFileName($FilePath)
+    return @(Get-ChildItem -LiteralPath $dir -Filter "$name.bak-*" -File -ErrorAction SilentlyContinue | Sort-Object Name)
+}
+function Get-PowerPathNewestBackup {
+    param([Parameter(Mandatory = $true)][string]$FilePath)
+    $backups = @(Get-PowerPathBackupFiles -FilePath $FilePath)
+    if ($backups.Count -gt 0) { return $backups[$backups.Count - 1].FullName }
+    return $null
+}
+function Backup-PowerPathDataFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [int]$Keep = 10
+    )
+    # Timestamped snapshot alongside the data file; newest $Keep retained.
+    # Skips the copy when the newest backup is already byte-identical, so
+    # unchanged sessions do not churn the rotation. Never throws.
+    try {
+        if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return }
+        $backups = @(Get-PowerPathBackupFiles -FilePath $FilePath)
+        if ($backups.Count -gt 0) {
+            $newest = $backups[$backups.Count - 1]
+            $sameHash = (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256 -ErrorAction Stop).Hash -eq
+                        (Get-FileHash -LiteralPath $newest.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
+            if ($sameHash) { return }
+        }
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+        $backupPath = "$FilePath.bak-$stamp"
+        $n = 0
+        while (Test-Path -LiteralPath $backupPath) { $n++; $backupPath = "$FilePath.bak-$stamp-$n" }
+        Copy-Item -LiteralPath $FilePath -Destination $backupPath -ErrorAction Stop
+        $backups = @(Get-PowerPathBackupFiles -FilePath $FilePath)
+        if ($backups.Count -gt $Keep) {
+            $backups | Select-Object -First ($backups.Count - $Keep) | Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
+        Write-Verbose "PowerPath backup of '$FilePath' failed: $($_.Exception.Message)"
+    }
+}
+function Register-PowerPathSessionBackup {
+    param([Parameter(Mandatory = $true)][string]$FilePath)
+    # Returns $true exactly once per session per file (the caller then snapshots).
+    if ($null -eq $global:PowerPath_SessionBackups) { $global:PowerPath_SessionBackups = @{} }
+    $key = $FilePath
+    try { $key = [System.IO.Path]::GetFullPath($FilePath) } catch { }
+    if ($global:PowerPath_SessionBackups.ContainsKey($key)) { return $false }
+    $global:PowerPath_SessionBackups[$key] = $true
+    return $true
+}
+function Invoke-PowerPathSessionBackup {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [ValidateSet('Paths', 'Commands')][string]$Kind = 'Paths'
+    )
+    # Validate first, snapshot second (Jojo's session-backup design): only a
+    # file that validates (Valid or Empty) is snapshotted, once per session.
+    if (-not (Register-PowerPathSessionBackup -FilePath $FilePath)) { return }
+    $state = Test-PowerPathDataFile -FilePath $FilePath -Kind $Kind
+    if ($state.State -eq 'Valid' -or $state.State -eq 'Empty') {
+        Backup-PowerPathDataFile -FilePath $FilePath
+    }
+}
+function Write-PowerPathDamagedFileWarning {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string]$Reason = ''
+    )
+    # Once per session per file - pp loads the default file at startup and
+    # again inside list/add, and one alert per session is the signal.
+    if ($null -eq $global:PowerPath_DamagedWarned) { $global:PowerPath_DamagedWarned = @{} }
+    $key = $FilePath
+    try { $key = [System.IO.Path]::GetFullPath($FilePath) } catch { }
+    if ($global:PowerPath_DamagedWarned.ContainsKey($key)) { return }
+    $global:PowerPath_DamagedWarned[$key] = $true
+    $msg = "PowerPath data file '$FilePath' looks damaged and was treated as empty."
+    if (-not [string]::IsNullOrWhiteSpace($Reason)) { $msg += " ($Reason)" }
+    $newest = Get-PowerPathNewestBackup -FilePath $FilePath
+    if ($newest) {
+        $msg += " The newest good backup is '$newest' - copy it over the damaged file to restore your bookmarks."
+    } else {
+        $msg += " No backup of this file exists yet."
+    }
+    Write-Warning $msg
+}
+function Assert-PowerPathFileWritable {
+    param([Parameter(Mandatory = $true)][string]$FilePath)
+    # Phase 5 refuse-to-overwrite gate for path data files: a Damaged file is
+    # never modified. The damaged content is preserved aside (once per distinct
+    # content) and the refusal names the newest good backup, if any.
+    $state = Test-PowerPathDataFile -FilePath $FilePath -Kind 'Paths'
+    if ($state.State -ne 'Damaged') { return $true }
+    $preservedPath = $null
+    try {
+        $hash = (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256 -ErrorAction Stop).Hash
+        $dir = Split-Path -Path $FilePath -Parent
+        if ([string]::IsNullOrEmpty($dir)) { $dir = '.' }
+        $name = [System.IO.Path]::GetFileName($FilePath)
+        $existing = @(Get-ChildItem -LiteralPath $dir -Filter "$name.damaged-*" -File -ErrorAction SilentlyContinue |
+            Where-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -eq $hash } | Select-Object -First 1)
+        if ($existing.Count -gt 0) {
+            $preservedPath = $existing[0].FullName
+        } else {
+            $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+            $preservedPath = "$FilePath.damaged-$stamp"
+            Copy-Item -LiteralPath $FilePath -Destination $preservedPath -ErrorAction Stop
+        }
+    } catch {
+        $preservedPath = $null
+    }
+    $msg = "Refusing to modify '$FilePath': the file looks damaged ($($state.Reason)) and overwriting it could destroy your bookmarks."
+    if ($preservedPath) { $msg += " The damaged file has been preserved as '$preservedPath'." }
+    $newest = Get-PowerPathNewestBackup -FilePath $FilePath
+    if ($newest) {
+        $msg += " To recover, copy the newest good backup '$newest' over '$FilePath', then run the command again."
+    } else {
+        $msg += " No backup of this file exists; repair or replace the file manually, then run the command again."
+    }
+    Write-Error $msg
+    return $false
+}
 function Get-PowerPathMappings {
     param([string]$FilePath = $Global:PowerPath_DataFile)
     $mappings = [System.Collections.Generic.List[object]]::new()
     if (-not (Test-Path $FilePath)) {
         return $mappings
+    }
+    # Phase 5 (E4-04): a Damaged file is surfaced loudly and treated as empty -
+    # never silently - and is never snapshotted. A healthy file is snapshotted
+    # once per session (the loader normally does this at shell startup; this
+    # covers sessions where the loader did not run).
+    $fileState = Test-PowerPathDataFile -FilePath $FilePath -Kind 'Paths'
+    if ($fileState.State -eq 'Damaged') {
+        Write-PowerPathDamagedFileWarning -FilePath $FilePath -Reason $fileState.Reason
+        return $mappings
+    }
+    if (Register-PowerPathSessionBackup -FilePath $FilePath) {
+        Backup-PowerPathDataFile -FilePath $FilePath
     }
     try {
         $fileContent = Get-Content $FilePath -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
@@ -567,6 +789,74 @@ function Set-PowerPathGlobalVariableFromLoader {
         #  Write-Warning "Failed to set POWERPATH variable '$VarName'"
     }
 }
+function Test-PowerPathDataFileLoader {
+    param([string]$FilePath, [string]$Kind = 'Paths')
+    # Backup-gate validation only (the module's Test-PowerPathDataFile is the
+    # full contract): returns 'Missing', 'Empty', 'Valid' or 'Damaged'.
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return 'Missing' }
+    try {
+        $content = Get-Content -LiteralPath $FilePath -Raw -Encoding UTF8 -ErrorAction Stop
+    } catch { return 'Damaged' }
+    if ([string]::IsNullOrWhiteSpace($content)) { return 'Empty' }
+    $rows = $null
+    try { $rows = @($content | ConvertFrom-Csv -Delimiter ',' -ErrorAction Stop) } catch { return 'Damaged' }
+    $columns = @()
+    if ($rows.Count -gt 0) {
+        $columns = @($rows[0].PSObject.Properties.Name)
+    } else {
+        $firstLine = @($content -split "`r`n|`n|`r" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+        if ($firstLine.Count -gt 0) { $columns = @(($firstLine[0] -replace '"', '') -split ',' | ForEach-Object { $_.Trim() }) }
+    }
+    $expected = if ($Kind -eq 'Paths') { @('Path') } else { @('CommandScript', 'CustomName') }
+    foreach ($col in $expected) { if ($columns -notcontains $col) { return 'Damaged' } }
+    if ($rows.Count -eq 0) { return 'Empty' }
+    return 'Valid'
+}
+function Backup-PowerPathDataFileLoader {
+    param([string]$FilePath, [int]$Keep = 10)
+    # Timestamped snapshot alongside the data file; newest $Keep retained;
+    # skipped when the newest backup is already byte-identical. Never throws.
+    try {
+        if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return }
+        $dir = Split-Path -Path $FilePath -Parent
+        $name = [System.IO.Path]::GetFileName($FilePath)
+        $backups = @(Get-ChildItem -LiteralPath $dir -Filter "$name.bak-*" -File -ErrorAction SilentlyContinue | Sort-Object Name)
+        if ($backups.Count -gt 0) {
+            $newest = $backups[$backups.Count - 1]
+            if ((Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $newest.FullName -Algorithm SHA256).Hash) { return }
+        }
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+        $backupPath = "$FilePath.bak-$stamp"
+        $n = 0
+        while (Test-Path -LiteralPath $backupPath) { $n++; $backupPath = "$FilePath.bak-$stamp-$n" }
+        Copy-Item -LiteralPath $FilePath -Destination $backupPath -ErrorAction Stop
+        $backups = @(Get-ChildItem -LiteralPath $dir -Filter "$name.bak-*" -File -ErrorAction SilentlyContinue | Sort-Object Name)
+        if ($backups.Count -gt $Keep) {
+            $backups | Select-Object -First ($backups.Count - $Keep) | Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+    } catch { }
+}
+function Invoke-PowerPathLoaderBackup {
+    param([string]$FilePath, [string]$Kind = 'Paths')
+    try {
+        $state = Test-PowerPathDataFileLoader -FilePath $FilePath -Kind $Kind
+        if ($state -eq 'Valid' -or $state -eq 'Empty') {
+            Backup-PowerPathDataFileLoader -FilePath $FilePath
+        }
+    } catch { }
+}
+# --- Session backups (Phase 5) ---
+# Validate first, snapshot second: each data file that validates is copied to
+# a timestamped backup (newest 10 kept); a damaged file is never snapshotted
+# and its existing backups are left untouched. Silent by design - pp reports
+# the damage when the file is actually used.
+foreach ($backupCsvFile in $csvFiles) {
+    Invoke-PowerPathLoaderBackup -FilePath $backupCsvFile.FullName -Kind 'Paths'
+}
+$backupCommandFiles = Get-ChildItem -Path $Global:PowerPath_CommandDataDir -Filter "pp_*.csv" -File -ErrorAction SilentlyContinue | Sort-Object Name
+foreach ($backupCommandFile in $backupCommandFiles) {
+    Invoke-PowerPathLoaderBackup -FilePath $backupCommandFile.FullName -Kind 'Commands'
+}
 # --- Load Commands ---
 Write-Verbose "Loading PowerPath Commands from '$Global:PowerPath_CommandDataDir'..." # Added directory path to message
 $commandCsvFiles = Get-ChildItem -Path $Global:PowerPath_CommandDataDir -Filter "pp_*.csv" -File -ErrorAction SilentlyContinue | Sort-Object Name # Added -File parameter
@@ -816,4 +1106,4 @@ function Test-CommandConditionFromDefaultCsv {
         return $true 
     }
 }
-Export-ModuleMember -Function Invoke-CommandTracked, Get-PowerPathMappings, Get-PowerPathVariableInfo, Set-PowerPathGlobalVariable, Test-IsValidVariableName, Set-PowerPathList, Update-MasterList, Get-FolderSize, Format-FileSize, Format-PowerPathListRow, Update-PowerPathLoaderScript, Resolve-AmbiguousRunInput, Format-SingleCommandOutputLine, Test-CommandConditionFromDefaultCsv, Format-PowerPathCommandRow, New-PowerPathTempPath, Complete-PowerPathAtomicSwap, Write-PowerPathLinesAtomic
+Export-ModuleMember -Function Invoke-CommandTracked, Get-PowerPathMappings, Get-PowerPathVariableInfo, Set-PowerPathGlobalVariable, Test-IsValidVariableName, Set-PowerPathList, Update-MasterList, Get-FolderSize, Format-FileSize, Format-PowerPathListRow, Update-PowerPathLoaderScript, Resolve-AmbiguousRunInput, Format-SingleCommandOutputLine, Test-CommandConditionFromDefaultCsv, Format-PowerPathCommandRow, New-PowerPathTempPath, Complete-PowerPathAtomicSwap, Write-PowerPathLinesAtomic, Split-PowerPathCsvLine, Test-PowerPathDataFile, Get-PowerPathBackupFiles, Get-PowerPathNewestBackup, Backup-PowerPathDataFile, Register-PowerPathSessionBackup, Invoke-PowerPathSessionBackup, Write-PowerPathDamagedFileWarning, Assert-PowerPathFileWritable

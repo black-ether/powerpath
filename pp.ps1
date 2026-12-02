@@ -93,6 +93,14 @@ Import-Module -Name $executionModulePath -Force -Scope Global -ErrorAction Stop
 #2. Initialize global and script variables
 . (Join-Path -Path $PSScriptRoot -ChildPath 'pp_globals.ps1')
 $global:powerpathMappings = Get-PowerPathMappings
+# Phase 5: once-per-session validated backups of the command data files.
+# The loader normally snapshots at shell startup; this covers sessions where
+# the loader did not run (stale loader). File copies only - no behaviour change.
+if (Test-Path $Global:PowerPath_CommandDataDir) {
+    Get-ChildItem -Path $Global:PowerPath_CommandDataDir -Filter 'pp_*.csv' -File -ErrorAction SilentlyContinue | ForEach-Object {
+        Invoke-PowerPathSessionBackup -FilePath $_.FullName -Kind 'Commands'
+    }
+}
 $script:StopPPRun = $false
 
 #endregion
@@ -402,6 +410,10 @@ switch ($Command.ToLower()) {
             if (-not ($mappings -is [System.Collections.Generic.List[object]])) {
                  $mappings = [System.Collections.Generic.List[object]]@($mappings) # Convert array if necessary
             }
+            # Phase 5 (E4-04): refuse to overwrite a damaged data file. The
+            # damaged file is preserved aside and the refusal names the newest
+            # good backup; nothing is modified.
+            if (-not (Assert-PowerPathFileWritable -FilePath $targetDataFile)) { break }
             #endregion (c1) Load or Initialize Mappings List (Setup)
 
             #region (d1) Check for Existing Mapping (Validation)
@@ -988,6 +1000,11 @@ switch ($Command.ToLower()) {
         }
         # ---=== End Target Data File Determination ===---
 
+        # Phase 5 (E4-04): refuse to modify a damaged path data file (it may
+        # have been damaged after the listing was taken). Command removals are
+        # not gated - no command behaviour change.
+        if ($removalType -eq 'powerpath' -and -not (Assert-PowerPathFileWritable -FilePath $targetDataFile)) { break }
+
         # Wrap core logic in Try/Catch for better error handling
         try {
             # --- Verify Listing Snapshot Against File (Paths Only) ---
@@ -1442,6 +1459,10 @@ switch ($Command.ToLower()) {
                 break
             }
             # ---=== End Target Data File Determination ===---
+
+            # Phase 5 (E4-04): refuse to modify a damaged path data file.
+            # Command renames are not gated - no command behaviour change.
+            if ($renameType -eq 'powerpath' -and -not (Assert-PowerPathFileWritable -FilePath $targetDataFile)) { break }
 
             # --- Verify Listing Snapshot Against File (Paths Only) ---
             # DP-2b/R14 gate, same seam as remove: before ANY mutation (the old
