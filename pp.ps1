@@ -2338,7 +2338,7 @@ switch ($Command.ToLower()) {
                                                     $shouldRun = [bool]$result
                                                     $evaluatedViaPattern = $true
                                                     Write-Verbose "[$cmdIdx] PP Variable execution result: $result -> shouldRun: $shouldRun"
-                                                } catch { /* Error handling as before */ $shouldRun = $false; $conditionEvaluationError = "..."; $evaluatedViaPattern = $true; }
+                                                } catch { $shouldRun = $false; $conditionEvaluationError = $_.Exception.Message; $evaluatedViaPattern = $true; }
                                             } else {
                                                 Write-Verbose "[$cmdIdx] Variable `$${variableName}` not found or not PPVar. Evaluating as standard PS."
                                                 # Fall through to standard evaluation below
@@ -2353,7 +2353,7 @@ switch ($Command.ToLower()) {
                                                 $result = $condBlock.InvokeReturnAsIs()
                                                 $shouldRun = [bool]$result
                                                 Write-Verbose "[$cmdIdx] Standard PS condition result: $result -> shouldRun: $shouldRun"
-                                            } catch { /* Error handling as before */ $shouldRun = $false; $conditionEvaluationError = "..."; }
+                                            } catch { $shouldRun = $false; $conditionEvaluationError = $_.Exception.Message; }
                                         }
                                     } else {
                                         # Condition string was empty/null from source, default to run
@@ -2623,6 +2623,7 @@ switch ($Command.ToLower()) {
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name ErrorRecord  -Value $conditionEvaluationError -Force # Store error if any
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name ConditionString    -Value $conditionString -Force
                                         $skippedResult | Add-Member -MemberType NoteProperty -Name ConditionResult    -Value $false           -Force
+                                        $skippedResult | Add-Member -MemberType NoteProperty -Name ConditionEvalError -Value $conditionEvaluationError -Force
                                         return $skippedResult # Exit this thread's execution
                                     }
                                     # --- <<< END CORRECTED Parallel Condition Evaluation Logic <<< ---
