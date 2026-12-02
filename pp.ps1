@@ -1168,17 +1168,18 @@ switch ($Command.ToLower()) {
 
                     if ($csvContent.Count -gt 0) { # Check if there's anything to write (at least a header)
                         Write-Debug "Writing $($csvContent.Count) lines to $targetDataFile"
-                        $csvContent | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
+                        # Atomic save (Phase 5): temp file in the same directory, then swap into place
+                        Write-PowerPathLinesAtomic -Path $targetDataFile -Lines @($csvContent)
                     } else {
                         # This case means the file was empty or only contained the item we removed
                         Write-Warning "Resulting content for $targetDataFile is empty. Ensuring file is empty or has only header."
                         # Write just the header back if it was a known type, otherwise clear
                         if($removalType -eq 'powerpath') {
-                            '"Index","Path","CustomName"' | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
+                            Write-PowerPathLinesAtomic -Path $targetDataFile -Lines @('"Index","Path","CustomName"')
                         } elseif ($removalType -eq 'powerpath_commands') {
-                            '"Index","CommandScript","CustomName"' | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
+                            Write-PowerPathLinesAtomic -Path $targetDataFile -Lines @('"Index","CommandScript","CustomName"')
                         } else {
-                            Clear-Content -Path $targetDataFile -ErrorAction SilentlyContinue # Fallback, clear unknown
+                            Write-PowerPathLinesAtomic -Path $targetDataFile -Lines @() # Fallback, clear unknown (empty file via swap)
                         }
                     }
                 } catch {
@@ -1657,11 +1658,12 @@ switch ($Command.ToLower()) {
 
                     if ($csvContent.Count -gt 0) { # Check if there's anything to write (at least a header)
                         Write-Debug "Writing $($csvContent.Count) lines to $targetDataFile"
-                        $csvContent | Set-Content -Path $targetDataFile -Encoding UTF8 -Force -ErrorAction Stop
+                        # Atomic save (Phase 5): temp file in the same directory, then swap into place
+                        Write-PowerPathLinesAtomic -Path $targetDataFile -Lines @($csvContent)
                     } else {
                         # This case means the updated list was empty
                         Write-Warning "Resulting content for $targetDataFile is empty. Clearing file."
-                        Clear-Content -Path $targetDataFile -ErrorAction SilentlyContinue
+                        Write-PowerPathLinesAtomic -Path $targetDataFile -Lines @() # Empty file via swap
                     }
                 } catch {
                     Write-Error "Rename: Failed to write content to '$targetDataFile'. Error: $($_.Exception.Message)"

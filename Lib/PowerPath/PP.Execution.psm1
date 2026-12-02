@@ -64,6 +64,42 @@ function Get-PowerPathMappings {
     }
     return $mappings
 }
+function New-PowerPathTempPath {
+    param([Parameter(Mandatory = $true)][string]$TargetPath)
+    $dir = Split-Path -Path $TargetPath -Parent
+    if ([string]::IsNullOrEmpty($dir)) { $dir = '.' }
+    $name = [System.IO.Path]::GetFileName($TargetPath)
+    return (Join-Path -Path $dir -ChildPath "$name.tmp-$([guid]::NewGuid().ToString('N'))")
+}
+function Complete-PowerPathAtomicSwap {
+    param(
+        [Parameter(Mandatory = $true)][string]$TempPath,
+        [Parameter(Mandatory = $true)][string]$TargetPath
+    )
+    # File.Move with overwrite is an atomic same-volume rename (rename(2) on
+    # Unix; MoveFileEx REPLACE_EXISTING on Windows), for both the first-write
+    # and replace cases. A reader never sees a torn file. (File.Replace with a
+    # null backup path throws on .NET Core, so it is not used.)
+    [System.IO.File]::Move($TempPath, $TargetPath, $true)
+}
+function Write-PowerPathLinesAtomic {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter()][AllowEmptyCollection()][string[]]$Lines = @()
+    )
+    $tempPath = New-PowerPathTempPath -TargetPath $Path
+    try {
+        if ($Lines.Count -gt 0) {
+            $Lines | Set-Content -Path $tempPath -Encoding UTF8 -Force -ErrorAction Stop
+        } else {
+            New-Item -Path $tempPath -ItemType File -Force -ErrorAction Stop | Out-Null
+        }
+        Complete-PowerPathAtomicSwap -TempPath $tempPath -TargetPath $Path
+    } catch {
+        Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+        throw
+    }
+}
 function Set-PowerPathGlobalVariable {
     param(
         [Parameter(Mandatory = $true)][PSCustomObject]$Mapping,
@@ -161,8 +197,17 @@ function Set-PowerPathList {
         [switch]$Group
     )
     try {
-        $reindexedMappings | Select-Object Index, Path, CustomName |
-            Export-Csv -Path $targetDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
+        # Atomic save (Phase 5): export to a temp file in the same directory,
+        # then swap it into place — an interrupted save can never tear the CSV.
+        $tempDataFile = New-PowerPathTempPath -TargetPath $targetDataFile
+        try {
+            $reindexedMappings | Select-Object Index, Path, CustomName |
+                Export-Csv -Path $tempDataFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
+            Complete-PowerPathAtomicSwap -TempPath $tempDataFile -TargetPath $targetDataFile
+        } catch {
+            Remove-Item -LiteralPath $tempDataFile -Force -ErrorAction SilentlyContinue
+            throw
+        }
         $mappingsForGlobalCache = [System.Collections.Generic.List[object]]::new()
         foreach ($mapping in $reindexedMappings) {
             $varInfo = Get-PowerPathVariableInfo -Path $mapping.Path -PathIndex $mapping.Index -CustomName $mapping.CustomName
@@ -213,7 +258,15 @@ function Update-MasterList {
     $sortedGroups = $groupData | Sort-Object {
         if ($_.GroupName -eq 'default') { "0" } else { $_.GroupName }
     }
-    $sortedGroups | Export-Csv -Path $masterFile -NoTypeInformation -Force
+    # Atomic save (Phase 5): temp file in the same directory, then swap.
+    $tempMasterFile = New-PowerPathTempPath -TargetPath $masterFile
+    try {
+        $sortedGroups | Export-Csv -Path $tempMasterFile -NoTypeInformation -Force -ErrorAction Stop
+        Complete-PowerPathAtomicSwap -TempPath $tempMasterFile -TargetPath $masterFile
+    } catch {
+        Remove-Item -LiteralPath $tempMasterFile -Force -ErrorAction SilentlyContinue
+        throw
+    }
     $sortedGroups | Format-Table -AutoSize -Property @(
         @{Label="Group"; Expression={$_.GroupName}}
         @{Label="Paths"; Expression={$_.PathCount}}
@@ -589,7 +642,16 @@ try {
          Write-Warning "Loader Update: Storage directory '$StorageDirParam' not found. Attempting to create."
          New-Item -Path $StorageDirParam -ItemType Directory -Force -ErrorAction Stop | Out-Null
     }
-    Set-Content -Path $LoaderScriptPathParam -Value $loaderContent -Encoding UTF8 -NoNewline -ErrorAction Stop
+    # Atomic save (Phase 5): write the generated loader to a temp file in the
+    # same directory, then swap — a torn loader would break every new shell.
+    $tempLoaderPath = New-PowerPathTempPath -TargetPath $LoaderScriptPathParam
+    try {
+        Set-Content -Path $tempLoaderPath -Value $loaderContent -Encoding UTF8 -NoNewline -ErrorAction Stop
+        Complete-PowerPathAtomicSwap -TempPath $tempLoaderPath -TargetPath $LoaderScriptPathParam
+    } catch {
+        Remove-Item -LiteralPath $tempLoaderPath -Force -ErrorAction SilentlyContinue
+        throw
+    }
     Write-Verbose "Loader script updated successfully at '$LoaderScriptPathParam'" 
 } catch {
      Write-Warning "Failed to update PowerPath loader script at '$LoaderScriptPathParam'. Error: $($_.Exception.Message)"
@@ -754,4 +816,4 @@ function Test-CommandConditionFromDefaultCsv {
         return $true 
     }
 }
-Export-ModuleMember -Function Invoke-CommandTracked, Get-PowerPathMappings, Get-PowerPathVariableInfo, Set-PowerPathGlobalVariable, Test-IsValidVariableName, Set-PowerPathList, Update-MasterList, Get-FolderSize, Format-FileSize, Format-PowerPathListRow, Update-PowerPathLoaderScript, Resolve-AmbiguousRunInput, Format-SingleCommandOutputLine, Test-CommandConditionFromDefaultCsv, Format-PowerPathCommandRow
+Export-ModuleMember -Function Invoke-CommandTracked, Get-PowerPathMappings, Get-PowerPathVariableInfo, Set-PowerPathGlobalVariable, Test-IsValidVariableName, Set-PowerPathList, Update-MasterList, Get-FolderSize, Format-FileSize, Format-PowerPathListRow, Update-PowerPathLoaderScript, Resolve-AmbiguousRunInput, Format-SingleCommandOutputLine, Test-CommandConditionFromDefaultCsv, Format-PowerPathCommandRow, New-PowerPathTempPath, Complete-PowerPathAtomicSwap, Write-PowerPathLinesAtomic
