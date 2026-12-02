@@ -200,11 +200,16 @@ function Write-PowerPathDamagedFileWarning {
     Write-Warning $msg
 }
 function Assert-PowerPathFileWritable {
-    param([Parameter(Mandatory = $true)][string]$FilePath)
-    # Phase 5 refuse-to-overwrite gate for path data files: a Damaged file is
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [ValidateSet('Paths', 'Commands')][string]$Kind = 'Paths'
+    )
+    # Phase 5 refuse-to-overwrite gate for data files: a Damaged file is
     # never modified. The damaged content is preserved aside (once per distinct
-    # content) and the refusal names the newest good backup, if any.
-    $state = Test-PowerPathDataFile -FilePath $FilePath -Kind 'Paths'
+    # content) and the refusal names the newest good backup, if any. -Kind
+    # defaults to 'Paths' (the original call sites are unchanged); command
+    # mutations pass -Kind 'Commands' (Command WS3 guard parity).
+    $state = Test-PowerPathDataFile -FilePath $FilePath -Kind $Kind
     if ($state.State -ne 'Damaged') { return $true }
     $preservedPath = $null
     try {

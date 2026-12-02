@@ -228,6 +228,12 @@ switch ($Command.ToLower()) {
                 }
                 Write-Debug "Target command file: $targetCommandFile"
 
+                # Phase 5 guard parity (Command WS3): refuse to modify a damaged
+                # command file, exactly as the path side does - before any write
+                # and before any 'Saved' claim. Missing/Empty/Valid files pass
+                # silently (a missing commands file is a normal first-run state).
+                if (-not (Assert-PowerPathFileWritable -FilePath $targetCommandFile -Kind 'Commands')) { break }
+
                 #2| Prepare command record object (Index starts at 0 temporarily)
                 $commandContentString = $commandScriptBlock.ToString()
                 $commandRecord = [PSCustomObject]@{
@@ -1018,9 +1024,11 @@ switch ($Command.ToLower()) {
         # ---=== End Target Data File Determination ===---
 
         # Phase 5 (E4-04): refuse to modify a damaged path data file (it may
-        # have been damaged after the listing was taken). Command removals are
-        # not gated - no command behaviour change.
+        # have been damaged after the listing was taken). Command WS3 guard
+        # parity: command removals are gated the same way, with -Kind
+        # 'Commands'; the path call above is unchanged.
         if ($removalType -eq 'powerpath' -and -not (Assert-PowerPathFileWritable -FilePath $targetDataFile)) { break }
+        if ($removalType -eq 'powerpath_commands' -and -not (Assert-PowerPathFileWritable -FilePath $targetDataFile -Kind 'Commands')) { break }
 
         # Wrap core logic in Try/Catch for better error handling
         try {
@@ -1566,8 +1574,10 @@ switch ($Command.ToLower()) {
             # ---=== End Target Data File Determination ===---
 
             # Phase 5 (E4-04): refuse to modify a damaged path data file.
-            # Command renames are not gated - no command behaviour change.
+            # Command WS3 guard parity: command renames are gated the same
+            # way, with -Kind 'Commands'; the path call above is unchanged.
             if ($renameType -eq 'powerpath' -and -not (Assert-PowerPathFileWritable -FilePath $targetDataFile)) { break }
+            if ($renameType -eq 'powerpath_commands' -and -not (Assert-PowerPathFileWritable -FilePath $targetDataFile -Kind 'Commands')) { break }
 
             # --- Verify Listing Snapshot Against File (Paths Only) ---
             # DP-2b/R14 gate, same seam as remove: before ANY mutation (the old
@@ -2826,6 +2836,11 @@ switch ($Command.ToLower()) {
                 Write-Error "Cannot set condition: Command file for$groupMsg not found at '$targetCsvPath'."
                 break # Exit the 'set' case
             }
+
+            # Phase 5 guard parity (Command WS3): refuse to modify a damaged
+            # command file, exactly as the path side does - before the import
+            # below can misread it and before any write or success message.
+            if (-not (Assert-PowerPathFileWritable -FilePath $targetCsvPath -Kind 'Commands')) { break }
 
             # 3. Import the CSV data
             $commands = $null
