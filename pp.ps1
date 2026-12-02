@@ -397,7 +397,7 @@ switch ($Command.ToLower()) {
 
             #region (d1) Check for Existing Mapping (Validation)
             # 1. Find if the resolved path already exists in the mappings list.
-            $existingMappingIndex = $mappings.FindIndex({$_.Path -eq $resolvedPathToAdd})
+            $existingMappingIndex = $mappings.FindIndex({ param($mappingItem) $mappingItem.Path -eq $resolvedPathToAdd })
             #endregion (d1) Check for Existing Mapping (Validation)
 
             #region (e1) Add New Path Mapping (if not existing) (Execution)
