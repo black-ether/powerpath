@@ -251,7 +251,16 @@ switch ($Command.ToLower()) {
                     Write-Verbose "Command file '$targetCommandFile' not found, creating with headers."
                     $commandRecord.Index = 1
                     if (-not (Test-Path $Global:PowerPath_CommandDataDir)) { New-Item -Path $Global:PowerPath_CommandDataDir -ItemType Directory -Force | Out-Null }
-                    @($commandRecord) | Export-Csv -Path $targetCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
+                    # Atomic save (Phase 5 mechanism, Command WS3): export to a
+                    # temp file in the same directory, then swap into place.
+                    $tempCommandFile = New-PowerPathTempPath -TargetPath $targetCommandFile
+                    try {
+                        @($commandRecord) | Export-Csv -Path $tempCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
+                        Complete-PowerPathAtomicSwap -TempPath $tempCommandFile -TargetPath $targetCommandFile
+                    } catch {
+                        Remove-Item -LiteralPath $tempCommandFile -Force -ErrorAction SilentlyContinue
+                        throw
+                    }
 
                 } else {
                     #3.1| Read existing data
@@ -275,7 +284,16 @@ switch ($Command.ToLower()) {
                             } else {
                                 $existingData[$foundIndex] | Add-Member -MemberType NoteProperty -Name 'Index' -Value $originalIndex -Force
                             }
-                            $existingData | Export-Csv -Path $targetCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
+                            # Atomic save (Phase 5 mechanism, Command WS3): export
+                            # to a temp file in the same directory, then swap.
+                            $tempCommandFile = New-PowerPathTempPath -TargetPath $targetCommandFile
+                            try {
+                                $existingData | Export-Csv -Path $tempCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Force -ErrorAction Stop
+                                Complete-PowerPathAtomicSwap -TempPath $tempCommandFile -TargetPath $targetCommandFile
+                            } catch {
+                                Remove-Item -LiteralPath $tempCommandFile -Force -ErrorAction SilentlyContinue
+                                throw
+                            }
                             $wasOverwrite = $true # Set flag here
                         }
                         #3.3 Append new
@@ -290,7 +308,19 @@ switch ($Command.ToLower()) {
                             }
                             $newIndex = $maxIndex + 1
                             $commandRecord.Index = $newIndex
-                            $commandRecord | Export-Csv -Path $targetCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Append -Force -ErrorAction Stop
+                            # Atomic save (Phase 5 mechanism, Command WS3): copy the
+                            # current file to a temp file in the same directory,
+                            # append to the copy (byte-identical to appending to
+                            # the original), then swap it into place.
+                            $tempCommandFile = New-PowerPathTempPath -TargetPath $targetCommandFile
+                            try {
+                                Copy-Item -LiteralPath $targetCommandFile -Destination $tempCommandFile -Force -ErrorAction Stop
+                                $commandRecord | Export-Csv -Path $tempCommandFile -NoTypeInformation -Encoding UTF8 -Delimiter ',' -Append -Force -ErrorAction Stop
+                                Complete-PowerPathAtomicSwap -TempPath $tempCommandFile -TargetPath $targetCommandFile
+                            } catch {
+                                Remove-Item -LiteralPath $tempCommandFile -Force -ErrorAction SilentlyContinue
+                                throw
+                            }
                         }
                     }
                     #3.e (#ErrorHandling)
@@ -2913,7 +2943,17 @@ switch ($Command.ToLower()) {
                     $exportColumns += 'Condition'
                 }
 
-                $exportInput | Select-Object $exportColumns | Export-Csv -LiteralPath $targetCsvPath -NoTypeInformation -Force -ErrorAction Stop
+                # Atomic save (Phase 5 mechanism, Command WS3): export to a temp
+                # file in the same directory, then swap into place. The export
+                # arguments are unchanged, so the written bytes are unchanged.
+                $tempCommandFile = New-PowerPathTempPath -TargetPath $targetCsvPath
+                try {
+                    $exportInput | Select-Object $exportColumns | Export-Csv -LiteralPath $tempCommandFile -NoTypeInformation -Force -ErrorAction Stop
+                    Complete-PowerPathAtomicSwap -TempPath $tempCommandFile -TargetPath $targetCsvPath
+                } catch {
+                    Remove-Item -LiteralPath $tempCommandFile -Force -ErrorAction SilentlyContinue
+                    throw
+                }
                 $groupMsg = if ($groupNameForMsg) { " in group '$groupNameForMsg'" } else { "" }
                 Write-Host "Successfully updated condition for '$Name'$groupMsg." -ForegroundColor Green
             } catch {
