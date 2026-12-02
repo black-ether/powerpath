@@ -370,6 +370,15 @@ switch ($Command.ToLower()) {
                 if ($envVarExists -or $psVarExists) {
                     Write-Warning "The intended variable name '$potentialVarName' (derived from path or custom name) might conflict with an existing environment or PowerShell variable. This could cause issues."
                 }
+                # Restart-divergence warning (Phase 3): in-session, this bookmark variable
+                # is set even when an environment variable of the same name exists, but the
+                # loader (pp_loader.ps1) SKIPS such a bookmark at startup. State the actual
+                # post-restart outcome instead of leaving the divergence silent. The
+                # index-fallback name is exempt: the 999 above is a dummy index, so the
+                # real fallback name is not the one checked here.
+                if ($envVarExists -and $potentialVarNameInfo.Type -ne 'Index') {
+                    Write-Warning "An environment variable named '$potentialVarName' exists. After a restart, the PowerPath loader will skip this bookmark while that environment variable exists, so '`$$potentialVarName' will not be set to '$resolvedPathToAdd' in new sessions."
+                }
             }
             #endregion (b1) Check for Potential Variable Name Conflicts (Validation)
 
@@ -1465,6 +1474,16 @@ switch ($Command.ToLower()) {
                 Write-Debug "Rename: Snapshot verified against file (Index $Index, Path '$contentToMatch')."
             }
             # --- End Verify Listing Snapshot ---
+
+            # --- Restart-Divergence Warning (Paths Only) ---
+            # In-session, the renamed bookmark variable is set even when an
+            # environment variable of the same name exists, but the loader
+            # (pp_loader.ps1) SKIPS such a bookmark at startup. State the actual
+            # post-restart outcome instead of leaving the divergence silent.
+            if ($renameType -eq 'powerpath' -and $null -ne [Environment]::GetEnvironmentVariable($NewName)) {
+                Write-Warning "An environment variable named '$NewName' exists. After a restart, the PowerPath loader will skip this bookmark while that environment variable exists, so '`$$NewName' will not be set to '$contentToMatch' in new sessions."
+            }
+            # --- End Restart-Divergence Warning ---
 
             # --- Handle Old Variable ---
             $oldVarName = $null
