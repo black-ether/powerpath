@@ -235,6 +235,56 @@ function Assert-PowerPathFileWritable {
     Write-Error $msg
     return $false
 }
+function Resolve-PowerPathRowIndices {
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Rows)
+    # Phase 5 healing rule (E4-08/E4-12/E4-13), shared by Get-PowerPathMappings
+    # and by remove/rename's snapshot verification so both sides always use the
+    # same lens. Annotates each raw CSV row (file order) in place with:
+    #   EffectiveIndex - the index the row answers to, or $null if the row does
+    #                    not participate (no 'Path' column, empty Path, or a
+    #                    duplicate Path - first occurrence wins, as before)
+    #   IndexHealed    - $true when EffectiveIndex was assigned by healing
+    # Participating rows keep a valid stored Index (>= 1) exactly as stored -
+    # duplicates included (R6 semantics are preserved). Every other
+    # participating row is healed to its 1-based position among the
+    # participating rows, or the smallest unused positive integer when that
+    # position is already taken by a stored index.
+    $participating = [System.Collections.Generic.List[object]]::new()
+    $seenPaths = @{}
+    foreach ($row in $Rows) {
+        $eff = $null
+        $healed = $false
+        if ($null -ne $row -and $row.PSObject.Properties.Name -contains 'Path' -and -not [string]::IsNullOrWhiteSpace($row.Path) -and -not $seenPaths.ContainsKey($row.Path)) {
+            $seenPaths[$row.Path] = $true
+            $participating.Add($row)
+            if ($row.PSObject.Properties.Name -contains 'Index' -and $row.Index -match '^\d+$' -and ([int]$row.Index) -ge 1) {
+                $eff = [int]$row.Index
+            } else {
+                $healed = $true
+            }
+        }
+        $row | Add-Member -NotePropertyName EffectiveIndex -NotePropertyValue $eff -Force
+        $row | Add-Member -NotePropertyName IndexHealed -NotePropertyValue $healed -Force
+    }
+    $usedIndices = @{}
+    foreach ($row in $participating) {
+        if ($null -ne $row.EffectiveIndex) { $usedIndices[[int]$row.EffectiveIndex] = $true }
+    }
+    $position = 0
+    foreach ($row in $participating) {
+        $position++
+        if ($row.IndexHealed) {
+            $candidate = $position
+            if ($usedIndices.ContainsKey($candidate)) {
+                $candidate = 1
+                while ($usedIndices.ContainsKey($candidate)) { $candidate++ }
+            }
+            $row.EffectiveIndex = $candidate
+            $usedIndices[$candidate] = $true
+        }
+    }
+    return $Rows
+}
 function Get-PowerPathMappings {
     param([string]$FilePath = $Global:PowerPath_DataFile)
     $mappings = [System.Collections.Generic.List[object]]::new()
@@ -261,22 +311,22 @@ function Get-PowerPathMappings {
                 $csvData = @($csvData)
             }
             if ($null -ne $csvData -and $csvData.Count -gt 0) {
+                # Phase 5: indices are resolved through the shared healing
+                # lens - rows with a missing/non-numeric/zero stored Index get
+                # a usable positional number (flagged IndexHealed) instead of
+                # displaying as 0 and being untargetable.
+                $null = Resolve-PowerPathRowIndices -Rows $csvData
                 foreach ($row in $csvData) {
-                    if ($null -ne $row -and $row.PSObject.Properties.Name -contains 'Path' -and -not [string]::IsNullOrWhiteSpace($row.Path)) {
-                        $indexFromFile = $null
-                        if ($row.PSObject.Properties.Name -contains 'Index' -and $row.Index -match '^\d+$') {
-                            $indexFromFile = [int]$row.Index
-                        }
+                    if ($null -ne $row.EffectiveIndex) {
                         $customName = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
-                        $varInfo = Get-PowerPathVariableInfo -Path $row.Path -PathIndex $indexFromFile -CustomName $customName
-                        if ($mappings.Path -notcontains $row.Path) {
-                            $mappings.Add([PSCustomObject]@{
-                                Index      = $indexFromFile
-                                Path       = $row.Path
-                                CustomName = $customName
-                                VariableInfo = $varInfo
-                            })
-                        }
+                        $varInfo = Get-PowerPathVariableInfo -Path $row.Path -PathIndex $row.EffectiveIndex -CustomName $customName
+                        $mappings.Add([PSCustomObject]@{
+                            Index      = $row.EffectiveIndex
+                            Path       = $row.Path
+                            CustomName = $customName
+                            VariableInfo = $varInfo
+                            IndexHealed = $row.IndexHealed
+                        })
                     }
                 }
             }
@@ -912,10 +962,19 @@ foreach ($csvFile in $csvFiles) {
                     $i = 1
                     foreach ($row in $csvData) {
                         if ($row.PSObject.Properties.Name -contains 'Path' -and -not [string]::IsNullOrWhiteSpace($row.Path)) {
-                            $index = if ($row.PSObject.Properties.Name -contains 'Index') { $row.Index } else { $i }
-                            $customNameValue = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
-                            $resolvedVarName = Get-PowerPathVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
-                            Set-PowerPathGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
+                            # Phase 5: per-row isolation - a row that cannot be
+                            # processed is skipped with a warning naming the row;
+                            # following rows still load. (Previously one bad row
+                            # aborted the rest of the file, silently.)
+                            try {
+                                $index = $i
+                                if ($row.PSObject.Properties.Name -contains 'Index' -and $row.Index -match '^\d+$' -and ([int]$row.Index) -ge 1) { $index = [int]$row.Index }
+                                $customNameValue = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
+                                $resolvedVarName = Get-PowerPathVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
+                                Set-PowerPathGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
+                            } catch {
+                                Write-Warning "Skipping row $i in '$($csvFile.Name)': could not load the bookmark for path '$($row.Path)'. Error: $($_.Exception.Message)"
+                            }
                             $i++
                         }
                     }
@@ -1106,4 +1165,4 @@ function Test-CommandConditionFromDefaultCsv {
         return $true 
     }
 }
-Export-ModuleMember -Function Invoke-CommandTracked, Get-PowerPathMappings, Get-PowerPathVariableInfo, Set-PowerPathGlobalVariable, Test-IsValidVariableName, Set-PowerPathList, Update-MasterList, Get-FolderSize, Format-FileSize, Format-PowerPathListRow, Update-PowerPathLoaderScript, Resolve-AmbiguousRunInput, Format-SingleCommandOutputLine, Test-CommandConditionFromDefaultCsv, Format-PowerPathCommandRow, New-PowerPathTempPath, Complete-PowerPathAtomicSwap, Write-PowerPathLinesAtomic, Split-PowerPathCsvLine, Test-PowerPathDataFile, Get-PowerPathBackupFiles, Get-PowerPathNewestBackup, Backup-PowerPathDataFile, Register-PowerPathSessionBackup, Invoke-PowerPathSessionBackup, Write-PowerPathDamagedFileWarning, Assert-PowerPathFileWritable
+Export-ModuleMember -Function Invoke-CommandTracked, Get-PowerPathMappings, Get-PowerPathVariableInfo, Set-PowerPathGlobalVariable, Test-IsValidVariableName, Set-PowerPathList, Update-MasterList, Get-FolderSize, Format-FileSize, Format-PowerPathListRow, Update-PowerPathLoaderScript, Resolve-AmbiguousRunInput, Format-SingleCommandOutputLine, Test-CommandConditionFromDefaultCsv, Format-PowerPathCommandRow, New-PowerPathTempPath, Complete-PowerPathAtomicSwap, Write-PowerPathLinesAtomic, Split-PowerPathCsvLine, Test-PowerPathDataFile, Get-PowerPathBackupFiles, Get-PowerPathNewestBackup, Backup-PowerPathDataFile, Register-PowerPathSessionBackup, Invoke-PowerPathSessionBackup, Write-PowerPathDamagedFileWarning, Assert-PowerPathFileWritable, Resolve-PowerPathRowIndices

@@ -1021,8 +1021,19 @@ switch ($Command.ToLower()) {
                     Write-Error "Remove: Failed to read or parse target file '$targetDataFile'. Error: $($_.Exception.Message)"
                     break
                 }
-                $verifyIndexString = $Index.ToString()
-                $rowsAtIndex = @($verifyContent | Where-Object { $_.Index -eq $verifyIndexString })
+                # Phase 5: a snapshot row whose index was healed at load has no
+                # stored index in the file to compare against - verify it through
+                # the same healing lens (effective index + Path). Stored-index
+                # rows keep the original comparison. Either way the gate is the
+                # same: the row in the file must be the row that was listed.
+                $snapshotHealed = ($mappingToRemove.PSObject.Properties.Name -contains 'IndexHealed' -and $mappingToRemove.IndexHealed)
+                if ($snapshotHealed) {
+                    $null = Resolve-PowerPathRowIndices -Rows $verifyContent
+                    $rowsAtIndex = @($verifyContent | Where-Object { $_.EffectiveIndex -eq $Index })
+                } else {
+                    $verifyIndexString = $Index.ToString()
+                    $rowsAtIndex = @($verifyContent | Where-Object { $_.Index -eq $verifyIndexString })
+                }
                 $matchingRows = @($rowsAtIndex | Where-Object { $_.Path -eq $contentToRemove })
                 if ($matchingRows.Count -eq 0) {
                     if ($rowsAtIndex.Count -eq 0) {
@@ -1112,7 +1123,14 @@ switch ($Command.ToLower()) {
                 # Commands keep the original Index-only filter.
                 $indexAsString = $Index.ToString()
                 if ($removalType -eq 'powerpath') {
-                    $contentToSave = $targetFileContent | Where-Object { -not ($_.Index -eq $indexAsString -and $_.Path -eq $contentToRemove) }
+                    if ($snapshotHealed) {
+                        # Healed target: drop exactly the verified row, matched by
+                        # effective index + Path through the healing lens.
+                        $null = Resolve-PowerPathRowIndices -Rows $targetFileContent
+                        $contentToSave = $targetFileContent | Where-Object { -not ($_.EffectiveIndex -eq $Index -and $_.Path -eq $contentToRemove) }
+                    } else {
+                        $contentToSave = $targetFileContent | Where-Object { -not ($_.Index -eq $indexAsString -and $_.Path -eq $contentToRemove) }
+                    }
                 } else {
                     $contentToSave = $targetFileContent | Where-Object { $_.Index -ne $indexAsString }
                 }
@@ -1478,8 +1496,17 @@ switch ($Command.ToLower()) {
                     Write-Error "Rename: Failed to read/parse target file '$targetDataFile'. Error: $($_.Exception.Message)"
                     break
                 }
-                $verifyIndexString = $Index.ToString()
-                $rowsAtIndex = @($verifyContent | Where-Object { $_.Index -eq $verifyIndexString })
+                # Phase 5: healed snapshot rows verify through the healing lens
+                # (effective index + Path), exactly as in remove. Stored-index
+                # rows keep the original comparison.
+                $snapshotHealed = ($oldMapping.PSObject.Properties.Name -contains 'IndexHealed' -and $oldMapping.IndexHealed)
+                if ($snapshotHealed) {
+                    $null = Resolve-PowerPathRowIndices -Rows $verifyContent
+                    $rowsAtIndex = @($verifyContent | Where-Object { $_.EffectiveIndex -eq $Index })
+                } else {
+                    $verifyIndexString = $Index.ToString()
+                    $rowsAtIndex = @($verifyContent | Where-Object { $_.Index -eq $verifyIndexString })
+                }
                 $matchingRows = @($rowsAtIndex | Where-Object { $_.Path -eq $contentToMatch })
                 if ($matchingRows.Count -eq 0) {
                     if ($rowsAtIndex.Count -eq 0) {
@@ -1560,13 +1587,23 @@ switch ($Command.ToLower()) {
                 $updatedFileContent = [System.Collections.Generic.List[object]]::new()
                 $updatePerformed = $false
                 $indexAsString = $Index.ToString()
+                if ($renameType -eq 'powerpath' -and $snapshotHealed) {
+                    # Annotate with effective indices so the loop below matches the
+                    # verified (healed) row through the same lens as the verify.
+                    $null = Resolve-PowerPathRowIndices -Rows $targetFileContent
+                }
 
                 foreach ($row in $targetFileContent) {
 
                     # Check if the current row is the item to rename.
                     # Paths: the verified snapshot row, matched on Index + Path (DP-2b/R14),
                     # so duplicate-Index rows are left untouched. Commands: Index only, as before.
-                    $isRowToRename = ($row.PSObject.Properties.Name -contains 'Index') -and ($row.Index -eq $indexAsString)
+                    # Healed snapshot rows match on EffectiveIndex + Path instead.
+                    if ($renameType -eq 'powerpath' -and $snapshotHealed) {
+                        $isRowToRename = ($row.PSObject.Properties.Name -contains 'EffectiveIndex') -and ($null -ne $row.EffectiveIndex) -and ($row.EffectiveIndex -eq $Index)
+                    } else {
+                        $isRowToRename = ($row.PSObject.Properties.Name -contains 'Index') -and ($row.Index -eq $indexAsString)
+                    }
                     if ($isRowToRename -and $renameType -eq 'powerpath') {
                         $isRowToRename = ($row.PSObject.Properties.Name -contains 'Path') -and ($row.Path -eq $contentToMatch)
                     }

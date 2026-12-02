@@ -226,10 +226,19 @@ foreach ($csvFile in $csvFiles) {
                     $i = 1
                     foreach ($row in $csvData) {
                         if ($row.PSObject.Properties.Name -contains 'Path' -and -not [string]::IsNullOrWhiteSpace($row.Path)) {
-                            $index = if ($row.PSObject.Properties.Name -contains 'Index') { $row.Index } else { $i }
-                            $customNameValue = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
-                            $resolvedVarName = Get-PowerPathVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
-                            Set-PowerPathGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
+                            # Phase 5: per-row isolation - a row that cannot be
+                            # processed is skipped with a warning naming the row;
+                            # following rows still load. (Previously one bad row
+                            # aborted the rest of the file, silently.)
+                            try {
+                                $index = $i
+                                if ($row.PSObject.Properties.Name -contains 'Index' -and $row.Index -match '^\d+$' -and ([int]$row.Index) -ge 1) { $index = [int]$row.Index }
+                                $customNameValue = if ($row.PSObject.Properties.Name -contains 'CustomName') { $row.CustomName } else { '' }
+                                $resolvedVarName = Get-PowerPathVariableInfoLoader -Path $row.Path -PathIndex $index -CustomName $customNameValue
+                                Set-PowerPathGlobalVariableFromLoader -Path $row.Path -VarName $resolvedVarName
+                            } catch {
+                                Write-Warning "Skipping row $i in '$($csvFile.Name)': could not load the bookmark for path '$($row.Path)'. Error: $($_.Exception.Message)"
+                            }
                             $i++
                         }
                     }
