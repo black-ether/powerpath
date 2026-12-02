@@ -55,7 +55,6 @@ function Get-ASDConfiguration {
                     if ($lDisp.PSObject.Properties.Name -contains 'directories' -and $null -ne $lDisp.directories) { $cDisp.directories = $lDisp.directories }
                     if ($lDisp.PSObject.Properties.Name -contains 'showBorder'  -and $null -ne $lDisp.showBorder)  { $cDisp.showBorder = [bool]$lDisp.showBorder }
                     if ($lDisp.PSObject.Properties.Name -contains 'showpath'    -and $null -ne $lDisp.showpath)    { $cDisp.showpath = [bool]$lDisp.showpath }     
-                    if ($lDisp.PSObject.Properties.Name -contains 'showsize'    -and $null -ne $lDisp.showsize)    { $cDisp.showsize = [bool]$lDisp.showsize }     
                     if ($lDisp.PSObject.Properties.Name -contains 'counter'     -and $null -ne $lDisp.counter)     { $cDisp.counter = [bool]$lDisp.counter }       
                     if ($lDisp.PSObject.Properties.Name -contains 'layoutMode' -and -not [string]::IsNullOrWhiteSpace($lDisp.layoutMode) -and $lDisp.layoutMode -in 'auto','fixed') {
                         $cDisp.layoutMode = $lDisp.layoutMode

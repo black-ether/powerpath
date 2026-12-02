@@ -611,25 +611,10 @@ function Write-DisplayFooter {
         Write-Host ""
     }
     if ($ShowCounter) {
-        Write-Host "$TotalFiles Files, $TotalFolders Folders      " -NoNewline -ForegroundColor DarkGray
+        Write-Host "$TotalFiles Files, $TotalFolders Folders      " -NoNewline:$ShowSize -ForegroundColor DarkGray
     }
     if ($ShowSize) {
         Write-StorageInfo -Path $Path
     }
-    elseif ($ShowCounter) {
-    }
-    if ($ShowCounter -or $ShowSize) {
-        if ($ShowCounter -and -not $ShowSize) {
-            # Write-Host ""
-        }
-        elseif ($ShowSize){
-        }
-        else { 
-        }
-   }
-
-   if ($ShowCounter -and !$ShowSize) {
-    #  Write-Host "" 
-   }
 }
 Export-ModuleMember -Function Get-CharWidth, Get-VisualWidth, Format-ItemList, Get-FormattedRows, Write-DisplayFooter, Write-FormattedListDisplay, Get-DirectoryContents

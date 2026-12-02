@@ -94,12 +94,12 @@ pp add -N "RunTests" -c { Invoke-Pester -Output Detailed } -g "ci"
 
 ### 2. `pp list` (or `pp ls`) — View Saved Bookmarks
 
-Displays saved path bookmarks (with optional directory/file size calculation and ANSI color themes) or saved command bookmarks. Running `pp list` caches the displayed index numbers in memory so you can reference them with `pp remove` or `pp rename`.
+Displays saved path bookmarks or saved command bookmarks. Use `-ShowSize` (`-s`) to calculate and display file and folder sizes. Running `pp list` caches the displayed index numbers in memory so you can reference them with `pp remove` or `pp rename`.
 
 #### Syntax
 ```powershell
 # List Paths
-pp list [-Group <string>] [-All] [-ColorMode <1|2|3>]
+pp list [-Group <string>] [-All] [-ColorMode <1|2|3>] [-ShowSize]
 
 # List Commands
 pp list -ListCommands [-CommandGroupFilter <string>] [-All]
@@ -114,6 +114,7 @@ pp list -ListCommands [-CommandGroupFilter <string>] [-All]
 | `-ListCommands` | `-lc` | `switch` | Switches the listing mode from filesystem paths to saved command scriptblocks (including their `Condition` expressions, if set). |
 | `-CommandGroupFilter` | `-cg` | `string` | Used with `-lc` to display commands from a specific command group (e.g., `pp ls -lc -cg ci`). |
 | `-ColorMode` | — | `int` (`1`, `2`, `3`) | Sets the terminal color theme for path listings and persists the choice to `.config\pp_settings.json`. |
+| `-ShowSize` | `-s` | `switch` | Calculates and displays file and folder sizes for this listing. |
 
 #### Examples
 ```powershell
@@ -265,7 +266,7 @@ pp remove 2            # 3. Remove command index 2
 
 PowerPath stores all data in plain, human-readable CSV and JSON files so you can version-control or back up your workflows easily:
 
-* **Configuration (`.config/pp_settings.json`):** Controls `ColorMode` (`1`–`3`), `DisplaySize` (`true`/`false`), `DisplayPath` (`true`/`false`), and custom ANSI escape codes for `SimpleColors` and `AdvancedColors`.
+* **Configuration (`.config/pp_settings.json`):** Controls `ColorMode` (`1`–`3`), `DisplayPath` (`true`/`false`), and custom ANSI escape codes for `SimpleColors` and `AdvancedColors`.
 * **Path Storage:** Stored as `pp_list.csv` (default) and `pp_list_<group>.csv` with columns `Index,Path,CustomName`.
 * **Command Storage:** Stored in the `data/commands/` subdirectory as `pp_commands.csv` (default) and `pp_commands_<group>.csv` with columns `Index,CommandScript,CustomName,Condition`.
 
