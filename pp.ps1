@@ -1077,7 +1077,6 @@ switch ($Command.ToLower()) {
                         $escapedName = if ($null -ne $_.CustomName) { $_.CustomName -replace '"','""' } else { '' }
                         $csvContent.Add(('"{0}","{1}","{2}"' -f $_.Index, $escapedPath, $escapedName)) # Format includes Index
                     }
-                    $reindexedContentToSave = $reindexedPaths
 
                 } elseif ($removalType -eq 'powerpath_commands') {
                     # --- MODIFIED: Re-index Commands Logic ---
@@ -1173,6 +1172,39 @@ switch ($Command.ToLower()) {
                         }
                     }
                 } else { Write-Warning "Remove: Re-indexed content for variable update was null (This shouldn't happen for paths if items remained)." }
+
+                # --- Remove Orphaned Variables of Renumbered Survivors ---
+                # The loop above only creates/updates variables under their NEW names.
+                # A survivor whose variable name changed because its index changed
+                # (numeric or leaf-derived names) would otherwise keep its OLD variable
+                # as well, still pointing at the surviving path. Remove those orphans:
+                # pre-remove snapshot names that are not among the new names and whose
+                # variable still points at that survivor's path.
+                if ($null -ne $reindexedContentToSave) {
+                    $newVarNames = @($reindexedContentToSave | ForEach-Object {
+                        (Get-PowerPathVariableInfo -Path $_.Path -PathIndex $_.Index -CustomName $_.CustomName).Name
+                    })
+                    foreach ($oldMapping in $mappings) {
+                        # Skip the removed item itself (its variable was already removed pre-save)
+                        if ($oldMapping.Index -eq $mappingToRemove.Index -and $oldMapping.Path -eq $mappingToRemove.Path) { continue }
+                        $oldVarName = $null
+                        if ($oldMapping.PSObject.Properties.Name -contains 'VariableInfo' -and $null -ne $oldMapping.VariableInfo -and -not [string]::IsNullOrWhiteSpace($oldMapping.VariableInfo.Name)) {
+                            $oldVarName = $oldMapping.VariableInfo.Name
+                        } elseif (-not [string]::IsNullOrWhiteSpace($oldMapping.CustomName)) {
+                            $oldVarName = $oldMapping.CustomName
+                        } else {
+                            $oldVarName = (Get-PowerPathVariableInfo -Path $oldMapping.Path -PathIndex $oldMapping.Index -CustomName $oldMapping.CustomName).Name
+                        }
+                        if (-not [string]::IsNullOrWhiteSpace($oldVarName) -and $newVarNames -notcontains $oldVarName) {
+                            $orphanVar = Get-Variable -Scope Global -Name $oldVarName -ErrorAction SilentlyContinue
+                            if ($null -ne $orphanVar -and $orphanVar.Value -eq $oldMapping.Path) {
+                                Write-Debug "Removing orphaned global variable '$oldVarName' (old name for surviving path '$($oldMapping.Path)')."
+                                Remove-Variable -Scope Global -Name $oldVarName -Force -ErrorAction SilentlyContinue
+                            }
+                        }
+                    }
+                }
+                # --- End Remove Orphaned Variables ---
 
                 # --- Update Global Map Cache ---
                 # Update $global:powerpathMappings only if it was the default list being modified
