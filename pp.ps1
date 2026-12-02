@@ -2487,8 +2487,10 @@ switch ($Command.ToLower()) {
                                     # --- End execution result handling ---
                                     $cmdResult = $null # Clear var
 
-                                     # Add result only if executed
-                                    if ($script:StopPPRun) { break } # Check StopPPRun after processing result
+                                    # Do NOT break here on StopPPRun (BreakOnError): let the
+                                    # foreach continue so the StopPPRun check at the top of
+                                    # the loop records every unreached command as Skipped
+                                    # in the report instead of dropping it silently (C11).
                                     } # End foreach cmdInfo (sequential)
                                     #endregion Sequential
                             } else {
