@@ -367,6 +367,23 @@ switch ($Command.ToLower()) {
             }
             #endregion (a1) Determine/Validate Path and Custom Name (Setup/Validation)
 
+            # Phase 5 (E4-17): normalise the resolved path once - trim trailing
+            # directory separators except at a root - so storage, messages and the
+            # dedup comparison all use one canonical form ('dirx/' and 'dirx' are
+            # the same bookmark). Roots keep their separator: '/', '\', a drive
+            # root like 'C:\', and a UNC share root '\\server\share\'.
+            if (-not [string]::IsNullOrEmpty($resolvedPathToAdd)) {
+                $ppNormalized = $resolvedPathToAdd
+                while ($ppNormalized.Length -gt 1 -and ($ppNormalized.EndsWith('/') -or $ppNormalized.EndsWith('\'))) {
+                    $ppTrimmed = $ppNormalized.Substring(0, $ppNormalized.Length - 1)
+                    if ($ppTrimmed -match '^[A-Za-z]:$') { break }
+                    if ($ppTrimmed -match '^\\\\[^\\]+\\[^\\]+$') { break }
+                    if ($ppTrimmed -eq '') { break }
+                    $ppNormalized = $ppTrimmed
+                }
+                $resolvedPathToAdd = $ppNormalized
+            }
+
             #region (b1) Check for Potential Variable Name Conflicts (Validation)
             # 1. Determine the variable name PowerPath would generate for this path/name combination.
             $potentialVarNameInfo = Get-PowerPathVariableInfo -Path $resolvedPathToAdd -PathIndex 999 -CustomName $customNameToStore # Dummy index
