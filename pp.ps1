@@ -981,6 +981,39 @@ switch ($Command.ToLower()) {
 
         # Wrap core logic in Try/Catch for better error handling
         try {
+            # --- Verify Listing Snapshot Against File (Paths Only) ---
+            # DP-2b/R14 + DP-2a/R6 gate: before ANY mutation (the variable removal
+            # below included), confirm the file row at the target Index is still
+            # the snapshot row (Index + Path). On any mismatch, refuse and change
+            # nothing. Command removals do not take this path.
+            if ($removalType -eq 'powerpath') {
+                $verifyContent = @()
+                try {
+                    $verifyImported = Import-Csv -Path $targetDataFile -ErrorAction Stop
+                    if ($null -ne $verifyImported) { $verifyContent = @($verifyImported) }
+                } catch {
+                    Write-Error "Remove: Failed to read or parse target file '$targetDataFile'. Error: $($_.Exception.Message)"
+                    break
+                }
+                $verifyIndexString = $Index.ToString()
+                $rowsAtIndex = @($verifyContent | Where-Object { $_.Index -eq $verifyIndexString })
+                $matchingRows = @($rowsAtIndex | Where-Object { $_.Path -eq $contentToRemove })
+                if ($matchingRows.Count -eq 0) {
+                    if ($rowsAtIndex.Count -eq 0) {
+                        Write-Error "Cannot remove item. The listing is stale: index $Index no longer exists in the current file. Run 'pp list' again."
+                    } else {
+                        Write-Error "Cannot remove item. The listing is stale: index $Index was listed as path '$contentToRemove', but the file now has '$($rowsAtIndex[0].Path)' at that index. Run 'pp list' again."
+                    }
+                    break
+                }
+                if ($matchingRows.Count -gt 1) {
+                    Write-Error "Cannot remove item. Index $Index with path '$contentToRemove' matches $($matchingRows.Count) rows in the current file, so the target is ambiguous. Nothing was deleted. Run 'pp list' again or fix the file."
+                    break
+                }
+                Write-Debug "Remove: Snapshot verified against file (Index $Index, Path '$contentToRemove')."
+            }
+            # --- End Verify Listing Snapshot ---
+
             # --- Determine Variable Name and Remove Associated Global Variable ---
             $varNameToRemove = $null # Initialize
             $removedItemDisplay = "[Name Error]" # Fallback for final message
@@ -1047,10 +1080,16 @@ switch ($Command.ToLower()) {
                     Write-Warning "Remove: Target file '$targetDataFile' not found or is not a file. Assuming empty."
                 }
 
-                # Filter the content read *FROM THE FILE*, excluding the row where content AND CustomName match
-                # CORRECTED: Use $contentToRemove variable defined earlier
+                # Filter the content read *FROM THE FILE*, excluding the target row.
+                # Paths (DP-2a/R6): exclude exactly the verified snapshot row, matched
+                # on Index + Path ($contentToRemove), so duplicate-Index rows survive.
+                # Commands keep the original Index-only filter.
                 $indexAsString = $Index.ToString()
-                $contentToSave = $targetFileContent | Where-Object { $_.Index -ne $indexAsString }
+                if ($removalType -eq 'powerpath') {
+                    $contentToSave = $targetFileContent | Where-Object { -not ($_.Index -eq $indexAsString -and $_.Path -eq $contentToRemove) }
+                } else {
+                    $contentToSave = $targetFileContent | Where-Object { $_.Index -ne $indexAsString }
+                }
 
                 # Local variable for re-indexed data, needed ONLY if saving paths AND updating path vars/map later
                 $reindexedContentToSave = $null # Reset before conditional population
@@ -1394,6 +1433,39 @@ switch ($Command.ToLower()) {
             }
             # ---=== End Target Data File Determination ===---
 
+            # --- Verify Listing Snapshot Against File (Paths Only) ---
+            # DP-2b/R14 gate, same seam as remove: before ANY mutation (the old
+            # variable removal below included), confirm the file row at the target
+            # Index is still the snapshot row (Index + Path). On any mismatch,
+            # refuse and change nothing. Command renames do not take this path.
+            if ($renameType -eq 'powerpath') {
+                $verifyContent = @()
+                try {
+                    $verifyImported = Import-Csv -Path $targetDataFile -ErrorAction Stop
+                    if ($null -ne $verifyImported) { $verifyContent = @($verifyImported) }
+                } catch {
+                    Write-Error "Rename: Failed to read/parse target file '$targetDataFile'. Error: $($_.Exception.Message)"
+                    break
+                }
+                $verifyIndexString = $Index.ToString()
+                $rowsAtIndex = @($verifyContent | Where-Object { $_.Index -eq $verifyIndexString })
+                $matchingRows = @($rowsAtIndex | Where-Object { $_.Path -eq $contentToMatch })
+                if ($matchingRows.Count -eq 0) {
+                    if ($rowsAtIndex.Count -eq 0) {
+                        Write-Error "Cannot rename item. The listing is stale: index $Index no longer exists in the current file. Run 'pp list' again."
+                    } else {
+                        Write-Error "Cannot rename item. The listing is stale: index $Index was listed as path '$contentToMatch', but the file now has '$($rowsAtIndex[0].Path)' at that index. Run 'pp list' again."
+                    }
+                    break
+                }
+                if ($matchingRows.Count -gt 1) {
+                    Write-Error "Cannot rename item. Index $Index with path '$contentToMatch' matches $($matchingRows.Count) rows in the current file, so the target is ambiguous. Nothing was renamed. Run 'pp list' again or fix the file."
+                    break
+                }
+                Write-Debug "Rename: Snapshot verified against file (Index $Index, Path '$contentToMatch')."
+            }
+            # --- End Verify Listing Snapshot ---
+
             # --- Handle Old Variable ---
             $oldVarName = $null
             # Determine the OLD variable name based on type
@@ -1450,8 +1522,14 @@ switch ($Command.ToLower()) {
 
                 foreach ($row in $targetFileContent) {
 
-                    # Check if the current row's content AND original name match the item to rename
-                    if (($row.PSObject.Properties.Name -contains 'Index') -and ($row.Index -eq $indexAsString)) {
+                    # Check if the current row is the item to rename.
+                    # Paths: the verified snapshot row, matched on Index + Path (DP-2b/R14),
+                    # so duplicate-Index rows are left untouched. Commands: Index only, as before.
+                    $isRowToRename = ($row.PSObject.Properties.Name -contains 'Index') -and ($row.Index -eq $indexAsString)
+                    if ($isRowToRename -and $renameType -eq 'powerpath') {
+                        $isRowToRename = ($row.PSObject.Properties.Name -contains 'Path') -and ($row.Path -eq $contentToMatch)
+                    }
+                    if ($isRowToRename) {
 
                         # Found the row - create a new object with the NEW CustomName and correct content property
                         $props = @{
@@ -1656,8 +1734,11 @@ switch ($Command.ToLower()) {
 
             # Determine item type for message
             $itemType = if ($renameType -eq 'powerpath_commands') { 'command' } else { 'path' }
-            # Use $customNameToMatch (original custom name) for the message
-            $oldNameForMsg = if(-not [string]::IsNullOrEmpty($customNameToMatch)){ "'$customNameToMatch'" } else { "(Original Name Unknown)" }
+            # Prefer the computed old variable name ($oldVarName: VariableInfo.Name,
+            # falling back to CustomName) so leaf-derived bookmarks print their real
+            # original name instead of "(Original Name Unknown)". For commands
+            # $oldVarName IS the CustomName, so command messages are unchanged.
+            $oldNameForMsg = if (-not [string]::IsNullOrEmpty($oldVarName)) { "'$oldVarName'" } elseif (-not [string]::IsNullOrEmpty($customNameToMatch)) { "'$customNameToMatch'" } else { "(Original Name Unknown)" }
             Write-Host "Renamed $itemType index $Index ($oldNameForMsg) to '$NewName' $groupMsg"
             # --- End Output Message ---
 
