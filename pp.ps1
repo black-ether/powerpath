@@ -1274,16 +1274,21 @@ switch ($Command.ToLower()) {
                     $hasConditionColumn = ($targetFileContent.Count -gt 0 -and $targetFileContent[0].PSObject.Properties.Name -contains 'Condition')
                     $reindexedCommands = [System.Collections.Generic.List[object]]::new()
                     $currentIndex = 1
-                    # Decide on sorting order, e.g., by original index if available & numeric, or by CustomName
-                    # Sorting by CustomName for consistency:
-                    Write-Debug "Remove: Re-indexing commands by CustomName before saving."
-                    foreach ($item in ($contentToSave | Sort-Object CustomName)) {
+                    # Preserve the file's existing row order AND each surviving
+                    # row's stored Index: row order is a plan's only ordering, so
+                    # remove must not sort or renumber the survivors (unlike the
+                    # path branch above, whose file is Path-sorted by design).
+                    # $currentIndex remains only as a fallback for a row that
+                    # carries no Index value at all.
+                    Write-Debug "Remove: Saving commands in existing file order (no sort, no renumber)."
+                    foreach ($item in $contentToSave) {
                         # Ensure properties exist before accessing
                         $script = if ($item.PSObject.Properties.Name -contains 'CommandScript') { $item.CommandScript } else { '' }
                         $name = if ($item.PSObject.Properties.Name -contains 'CustomName') { $item.CustomName } else { '' }
                         $condition = if ($item.PSObject.Properties.Name -contains 'Condition') { $item.Condition } else { '' }
+                        $indexValue = if ($item.PSObject.Properties.Name -contains 'Index' -and -not [string]::IsNullOrWhiteSpace([string]$item.Index)) { $item.Index } else { $currentIndex }
 
-                        $props = @{ Index = $currentIndex; CommandScript = $script; CustomName = $name; Condition = $condition }
+                        $props = @{ Index = $indexValue; CommandScript = $script; CustomName = $name; Condition = $condition }
                         $reindexedCommands.Add([PSCustomObject]$props)
                         $currentIndex++
                     }
