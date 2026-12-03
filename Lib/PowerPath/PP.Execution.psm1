@@ -439,7 +439,9 @@ function Invoke-CommandTracked {
         [ValidateNotNull()]
         [PSCustomObject]$CommandInfo,
         [Parameter(Mandatory=$false)]
-        [bool]$CaptureOutput = $true
+        [bool]$CaptureOutput = $true,
+        [Parameter(Mandatory=$false)]
+        [switch]$Strict
     )
     $result = $CommandInfo | Select-Object *
     $result | Add-Member -MemberType NoteProperty -Name Status -Value 'Failure' -Force 
@@ -461,6 +463,11 @@ function Invoke-CommandTracked {
         }
         $scriptBlock = [ScriptBlock]::Create($result.CommandString)
         $Error.Clear()
+        # Strict mode only: start the step from a clean native exit code, so a
+        # non-zero native exit during THIS step is observable afterwards (the
+        # global $LASTEXITCODE otherwise keeps whatever an earlier step or an
+        # earlier run left behind). Default mode never touches it.
+        if ($Strict) { $global:LASTEXITCODE = 0 }
         Write-Verbose "Executing: $($result.CommandString)"
         if ($CaptureOutput) {
             $capturedOutput = & $scriptBlock 2>&1
@@ -487,6 +494,41 @@ function Invoke-CommandTracked {
                         $result.CommandString
                     )
                  Write-Verbose "Command Failure (Index: $($result.OriginalIndex)). `$?=false` but `$Error was empty."
+            }
+        }
+        # --- Strict mode (opt-in via -Strict): soft failures count as failures ---
+        # Runs only after the default verdict above, and only flips a Success.
+        # With -Strict off this block never executes and the default behaviour
+        # is exactly as before. Two extra signals are checked:
+        #   1. ErrorRecords in the captured output. The step runs with 2>&1, so
+        #      Write-Error / non-terminating errors land in the captured output
+        #      as ErrorRecord objects; they do NOT surface in this function's
+        #      $Error check above (verified empirically - that is why the
+        #      default verdict reports them as Success today).
+        #   2. A non-zero $LASTEXITCODE at the end of the step (the step was
+        #      started from a clean 0 above, so this is this step's own last
+        #      native exit code; a later native success in the same step
+        #      overwrites an earlier failure - last native exit wins).
+        if ($Strict -and $result.Status -eq 'Success') {
+            $strictErrorRecord = $null
+            if ($CaptureOutput -and $null -ne $capturedOutput) {
+                $strictErrorRecord = @($capturedOutput) | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | Select-Object -First 1
+            }
+            $strictNativeFailed = ($null -ne $global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0)
+            if ($null -ne $strictErrorRecord -or $strictNativeFailed) {
+                $result.Status = 'Failure'
+                if ($null -ne $strictErrorRecord) {
+                    $result.ErrorRecord = $strictErrorRecord
+                    Write-Verbose "Command Failure (Index: $($result.OriginalIndex)). Strict mode: error record in step output: $($strictErrorRecord.Exception.Message)"
+                } else {
+                    $result.ErrorRecord = [System.Management.Automation.ErrorRecord]::new(
+                        [System.Exception]::new("Native command exited with code $global:LASTEXITCODE (strict mode)."),
+                        "CommandNativeExitFailure",
+                        [System.Management.Automation.ErrorCategory]::NotSpecified,
+                        $result.CommandString
+                    )
+                    Write-Verbose "Command Failure (Index: $($result.OriginalIndex)). Strict mode: native exit code $global:LASTEXITCODE."
+                }
             }
         }
     } catch {

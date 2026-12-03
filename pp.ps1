@@ -65,6 +65,7 @@ param(
      [string[]]$CmdListName, 
 
      [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')][Alias('b')][switch]$BreakOnError,
+     [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')][switch]$Strict,
      [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')][Alias('pll')][switch]$Parallel,
      [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')][Alias('gva')][switch]$GlobalVariableAccess,
      [Parameter(Mandatory = $false, ParameterSetName = 'RunCommand')][Alias('i')][int]$RunTimeIteration,
@@ -2429,7 +2430,7 @@ switch ($Command.ToLower()) {
 
                                     # --- Execute the Command (Invoke-CommandTracked captures output) ---
                                     # Ensure Invoke-CommandTracked captures StdOut/StdErr into $cmdResult.Output
-                                    $invokeParams = @{ CommandInfo = $cmdInfo; CaptureOutput = $true }
+                                    $invokeParams = @{ CommandInfo = $cmdInfo; CaptureOutput = $true; Strict = [bool]$Strict }
                                     $cmdResult = Invoke-CommandTracked @invokeParams
                                     # --- End Execution ---
 
@@ -2500,6 +2501,7 @@ switch ($Command.ToLower()) {
                                 $parallelContext = [PSCustomObject]@{
                                     GlobalVariableAccess = $GlobalVariableAccess
                                     BreakOnError         = $BreakOnError
+                                    Strict               = [bool]$Strict
                                     Sync                 = $sync
                                     GlobalVars           = if ($GlobalVariableAccess) { $callerVars } else { $null } # Use captured $callerVars
                                 }
@@ -2645,7 +2647,7 @@ switch ($Command.ToLower()) {
 
                                     # Execute the command
                                     # Capture output is generally true for parallel to get results back
-                                    $singleResult = Invoke-CommandTracked -CommandInfo $cmdInfo -CaptureOutput $true
+                                    $singleResult = Invoke-CommandTracked -CommandInfo $cmdInfo -CaptureOutput $true -Strict:$threadContext.Strict
 
                                     # Signal break AFTER failure, if applicable
                                     if ($singleResult.Status -eq 'Failure' -and $threadContext.BreakOnError) {
