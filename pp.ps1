@@ -2087,6 +2087,40 @@ switch ($Command.ToLower()) {
                 $RemainingArgs = [string[]]$keptArgs
             }
         }
+        # --- -Confirm Honesty Guard ---
+        # Same swallow, same idiom as -WhatIf above: pp run has no
+        # confirmation prompt, and -Confirm is not a real parameter of this
+        # script (no SupportsShouldProcess), so the binder drops it into
+        # $RemainingArgs: '-Confirm' as-is, and '-Confirm:$false' split as
+        # '-Confirm:' + 'False'. Detect it there and refuse loudly instead of
+        # silently executing the plan. A ':$false' form means "don't prompt"
+        # in PowerShell, which is exactly what pp run already does, so the
+        # pair is stripped and the run proceeds normally, exactly as if
+        # -Confirm had not been passed.
+        if ($RemainingArgs) {
+            $confirmFalseIndex = -1
+            $confirmRefuse = $false
+            for ($ci = 0; $ci -lt $RemainingArgs.Count; $ci++) {
+                if ($RemainingArgs[$ci] -ieq '-Confirm') { $confirmRefuse = $true }
+                elseif ($RemainingArgs[$ci] -ieq '-Confirm:') {
+                    if ((($ci + 1) -lt $RemainingArgs.Count) -and ($RemainingArgs[$ci + 1] -ieq 'False')) {
+                        if ($confirmFalseIndex -lt 0) { $confirmFalseIndex = $ci }
+                    } else { $confirmRefuse = $true }
+                }
+            }
+            if ($confirmRefuse) {
+                Write-Error "pp run does not support -Confirm: there is no confirmation prompt, and no commands were executed. Remove -Confirm to run the plan."
+                break
+            }
+            if ($confirmFalseIndex -ge 0) {
+                $keptArgs = [System.Collections.Generic.List[string]]::new()
+                for ($ci = 0; $ci -lt $RemainingArgs.Count; $ci++) {
+                    if ($ci -eq $confirmFalseIndex -or $ci -eq ($confirmFalseIndex + 1)) { continue }
+                    $keptArgs.Add($RemainingArgs[$ci])
+                }
+                $RemainingArgs = [string[]]$keptArgs
+            }
+        }
         # --- Get Inputs from Parameters ---
         $inputsToResolve = [System.Collections.Generic.List[string]]::new()
         if ($PSBoundParameters.ContainsKey('CmdListName')) {
