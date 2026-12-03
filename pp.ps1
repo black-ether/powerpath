@@ -2056,6 +2056,37 @@ switch ($Command.ToLower()) {
 
         #region RUN COMMAND
         Write-Debug "DEBUG: Run command detected. Set: $($PSCmdlet.ParameterSetName)"
+        # --- -WhatIf Honesty Guard ---
+        # pp run has no dry-run mode, and -WhatIf is not a real parameter of
+        # this script (no SupportsShouldProcess), so the binder drops it into
+        # $RemainingArgs: '-WhatIf' as-is, and '-WhatIf:$false' split as
+        # '-WhatIf:' + 'False'. Detect it there and refuse loudly instead of
+        # silently executing the plan. A ':$false' form is stripped and the
+        # run proceeds normally, exactly as if -WhatIf had not been passed.
+        if ($RemainingArgs) {
+            $whatIfFalseIndex = -1
+            $whatIfRefuse = $false
+            for ($wi = 0; $wi -lt $RemainingArgs.Count; $wi++) {
+                if ($RemainingArgs[$wi] -ieq '-WhatIf') { $whatIfRefuse = $true }
+                elseif ($RemainingArgs[$wi] -ieq '-WhatIf:') {
+                    if ((($wi + 1) -lt $RemainingArgs.Count) -and ($RemainingArgs[$wi + 1] -ieq 'False')) {
+                        if ($whatIfFalseIndex -lt 0) { $whatIfFalseIndex = $wi }
+                    } else { $whatIfRefuse = $true }
+                }
+            }
+            if ($whatIfRefuse) {
+                Write-Error "pp run does not support -WhatIf: there is no dry-run mode, and no commands were executed. Remove -WhatIf to run the plan for real."
+                break
+            }
+            if ($whatIfFalseIndex -ge 0) {
+                $keptArgs = [System.Collections.Generic.List[string]]::new()
+                for ($wi = 0; $wi -lt $RemainingArgs.Count; $wi++) {
+                    if ($wi -eq $whatIfFalseIndex -or $wi -eq ($whatIfFalseIndex + 1)) { continue }
+                    $keptArgs.Add($RemainingArgs[$wi])
+                }
+                $RemainingArgs = [string[]]$keptArgs
+            }
+        }
         # --- Get Inputs from Parameters ---
         $inputsToResolve = [System.Collections.Generic.List[string]]::new()
         if ($PSBoundParameters.ContainsKey('CmdListName')) {
