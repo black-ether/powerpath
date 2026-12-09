@@ -495,6 +495,7 @@ dsa -i -l 1
 # Navigate into or open files using the generated index with asd:
 asd 4   # Opens data.json
 asd 3   # Changes directory into folder1
+asd -c 3   # Copies folder1 itself to the clipboard (paste into Explorer/browser)
 rm $2   # Deletes file2.txt using session variable
 
 # Show hidden, level 3 depth, show size and summary, exclude log files

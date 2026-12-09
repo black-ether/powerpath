@@ -18,6 +18,8 @@
     [string]$Sort = "dmd",
     [Alias('s')]
     [switch]$ShowSize,
+    [Alias('c')]
+    [switch]$Copy,
     [Alias('help')]
     [switch]$h 
 )
@@ -67,6 +69,7 @@ $b[${h1}DESCRIPTION:$e
 $b[${h1}USAGE:$e
     $b[${cmd}asd$e                     List files/folders with index
     $b[${cmd}asd <index>$e             cd/open item by index
+    $b[${cmd}asd -c <index>$e          Copy item to clipboard (file/folder itself)
     $b[${cmd}asd .. | ~ | - $e         Standard cd-like navigation
     $b[${cmd}asd <pp_index>$e          Jump to a bookmarked path from PowerPath list
 
@@ -92,6 +95,7 @@ $b[${h1}EXAMPLES:$e
 
     $b[${cmd}asd -a$e                List all items (inc. hidden)
     $b[${cmd}asd 3$e                 cd into item #3
+    $b[${cmd}asd -c 3$e              Copy item #3 to the clipboard
     $b[${cmd}asd -sort s$e           Sort by size (largest first)
 
 =================================================================
@@ -162,6 +166,11 @@ if ($Target -eq '-') {
     }
 }
 
+if ($Copy -and $Target -notmatch '^\d+$') {
+    Write-Error "asd -c expects an index from the latest listing, e.g. asd -c 1"
+    exit 2
+}
+
 # Handle index-based navigation
 if ($Target -match '^\d+$') {
     $IndexParam = [int]$Target
@@ -186,6 +195,40 @@ if ($Target -match '^\d+$') {
     } catch {
         Write-Error "Path not found or inaccessible: $($mapping.Path)"
         exit 1
+    }
+
+    if ($Copy) {
+        # Copy the file/folder itself to the clipboard (paste into
+        # Explorer/Finder/file manager/browser), like bash asd -c.
+        try {
+            if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') {
+                Add-Type -AssemblyName System.Windows.Forms
+                $files = New-Object System.Collections.Specialized.StringCollection
+                [void]$files.Add($mapping.Path)
+                [System.Windows.Forms.Clipboard]::SetFileDropList($files)
+            } elseif ($IsMacOS) {
+                $env:POWERPATH_ASD_COPY_PATH = $mapping.Path
+                & osascript -e 'set the clipboard to POSIX file (system attribute "POWERPATH_ASD_COPY_PATH")' | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "osascript failed" }
+            } elseif ($IsLinux) {
+                $uri = 'file://' + [uri]::EscapeUriString($mapping.Path)
+                if ($env:WAYLAND_DISPLAY -and (Get-Command wl-copy -ErrorAction SilentlyContinue)) {
+                    "$uri`r`n" | & wl-copy --type text/uri-list
+                } elseif (Get-Command xclip -ErrorAction SilentlyContinue) {
+                    "$uri`r`n" | & xclip -selection clipboard -t text/uri-list
+                } else {
+                    throw "no clipboard tool found (install wl-copy or xclip)"
+                }
+                if ($LASTEXITCODE -ne 0) { throw "clipboard tool failed" }
+            } else {
+                throw "unsupported OS for clipboard copy"
+            }
+        } catch {
+            Write-Error "Failed to copy '$($mapping.Path)' to the clipboard. Error: $($_.Exception.Message)"
+            exit 1
+        }
+        Write-Host "Copied $($mapping.Path)"
+        exit 0
     }
 
     if ($mappingItem.PSIsContainer) {  # It's a directory
